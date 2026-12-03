@@ -23,6 +23,10 @@ type Page = {
   screenshot(options: { path: string }): Promise<unknown>;
 };
 
+// Frontier's one check that every control shown says what it does in data-info, run in the page.
+let undescribedSource = '';
+const undescribed = (page: Page): Promise<string[]> => page.evaluate<string[]>(`(${undescribedSource})(document)`);
+
 let browser: { newPage(options?: Record<string, unknown>): Promise<Page>; close(): Promise<void> } | null = null;
 let bundle = '';
 let designSystem: DesignSystemPage = { stylesheet: '', behaviorsScript: '' };
@@ -33,6 +37,8 @@ before(async () => {
   if (!available) return;
   const { buildSync } = (await import(esbuildEntry)) as { buildSync: (options: Record<string, unknown>) => { outputFiles: { text: string }[] } };
   designSystem = await loadDesignSystem(frontier, buildSync);
+  const { undescribedIn } = (await import(join(frontier, 'scripts', 'tools', 'ui', 'undescribed.ts'))) as { undescribedIn: (root: unknown) => string[] };
+  undescribedSource = undescribedIn.toString();
   bundle = buildSync({ entryPoints: [join(root, 'test', 'view', 'page.ts')], bundle: true, format: 'iife', platform: 'browser', write: false, absWorkingDir: root }).outputFiles[0]!.text;
   const { chromium } = (await import(playwrightEntry)) as { chromium: { launch(): Promise<typeof browser> } };
   browser = await chromium.launch();
@@ -60,8 +66,10 @@ for (const mode of ['dark', 'light'] as const) {
     assert.deepEqual(await page.evaluate<string[]>("[...document.querySelectorAll('frontier-tree li .count')].map((element) => element.textContent)"), ['2 changes', '0 changes']);
     assert.equal(await page.evaluate<string>("document.querySelector('frontier-tree').getAttribute('selected')"), 'ws-1');
     assert.equal(await page.getByText('Changed files (2)').count(), 1);
+    assert.deepEqual(await undescribed(page), [], 'a workspace shown: every control says what it does');
     await page.locator('summary', { hasText: 'login.ts' }).first().click();
     await page.locator('.diff [data-sign="+"]').first().waitFor();
+    assert.deepEqual(await undescribed(page), [], "a file's diff open: every control says what it does");
     assert.equal(await page.locator('.diff [data-sign="+"]').first().textContent(), '+await page.waitForURL("/home");');
     if (shots) await page.screenshot({ path: join(shots, `changes-wide-${mode}.png`) });
 
@@ -75,13 +83,19 @@ for (const mode of ['dark', 'light'] as const) {
 
     await page.getByRole('button', { name: 'Commit 1 change' }).click();
     await page.getByText('Write a commit message to commit.').waitFor();
+    assert.deepEqual(await undescribed(page), [], 'a commit refused: every control says what it does');
     await page.getByLabel('Commit message').fill('fail');
+    await page.evaluate('window.holdCommit()');
     await page.getByRole('button', { name: 'Commit 1 change' }).click();
+    await page.getByText('Committing the changes.').waitFor();
+    assert.deepEqual(await undescribed(page), [], 'committing: every control says what it does');
+    await page.evaluate('window.releaseCommit()');
     await page.getByText('Git refused: the pre-commit hook failed.').waitFor();
     await page.getByLabel('Commit message').fill('Add the login test');
     await page.getByRole('button', { name: 'Commit 1 change' }).click();
     await page.getByText('Committed bbbbbbb with 1 changed files.').waitFor();
     assert.equal(await page.getByText('Every change is committed.').count(), 1);
+    assert.deepEqual(await undescribed(page), [], 'every change committed: every control says what it does');
     assert.equal(await page.getByRole('button', { name: 'Commit 0 changes' }).isDisabled(), true);
     const commit = (await page.evaluate<{ method: string; input: Record<string, unknown> }[]>('window.calls')).filter((call) => call.method === 'commit-workspace').pop();
     assert.deepEqual(commit?.input, { workspaceId: 'ws-1', message: 'Add the login test' });
@@ -91,9 +105,11 @@ for (const mode of ['dark', 'light'] as const) {
     const page = await open(mode, { width: 390, height: 844 }, 'window.mountPanel()');
     await page.locator('frontier-tree li').first().waitFor();
     if (shots) await page.screenshot({ path: join(shots, `changes-compact-list-${mode}.png`) });
+    assert.deepEqual(await undescribed(page), [], 'the compact list: every control says what it does');
     await page.getByText('fix-login').first().click();
     await page.getByRole('heading', { name: 'fix-login' }).waitFor();
     if (shots) await page.screenshot({ path: join(shots, `changes-compact-workspace-${mode}.png`) });
+    assert.deepEqual(await undescribed(page), [], 'the compact workspace: every control says what it does');
     await page.getByRole('button', { name: 'Back to workspaces' }).click();
     await page.locator('frontier-tree li').first().waitFor();
   });

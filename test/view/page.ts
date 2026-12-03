@@ -14,6 +14,9 @@ let files = [
 const calls: { method: string; input: Record<string, unknown> }[] = [];
 const commits = [{ hash: 'a'.repeat(40), shortHash: 'aaaaaaa', author: 'Claude', at: Date.parse('2026-11-17T10:00:00Z'), subject: 'Wait for the redirect before checking the user' }];
 let confirmAnswer = true;
+// A commit held under way until released, to see the view while it commits.
+let held: (() => void) | null = null;
+let holding = false;
 
 const context = {
   applicationId: 'github.com/frontierengineer/application-git-worktrees',
@@ -45,7 +48,7 @@ const context = {
       setTimeout(() => {
         handler({ state: 'started' });
         handler({ state: 'step', step: 'Committing the changes' });
-        setTimeout(() => {
+        const finish = () => {
           if (input.message === 'fail') {
             handler({ state: 'failed', message: 'Git refused: the pre-commit hook failed.' });
             return;
@@ -53,7 +56,9 @@ const context = {
           const count = files.length;
           files = [];
           handler({ state: 'committed', commit: 'b'.repeat(40), files: count });
-        }, 50);
+        };
+        if (holding) held = finish;
+        else setTimeout(finish, 50);
       }, 10);
       return ok({ unsubscribe() {} });
     },
@@ -65,4 +70,10 @@ Object.assign(window, {
   mountView: () => registration.panels.changes.mount(context),
   mountPanel: () => registration.panels['changes-compact'].mount(context),
   setConfirm: (value: boolean) => (confirmAnswer = value),
+  holdCommit: () => (holding = true),
+  releaseCommit: () => {
+    holding = false;
+    held?.();
+    held = null;
+  },
 });

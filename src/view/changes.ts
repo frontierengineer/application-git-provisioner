@@ -9,6 +9,8 @@ const branchIcon = ['M6 4v12', 'M6 16a2 2 0 1 0 0 4 2 2 0 0 0 0-4z', 'M18 8a2 2 
 const refreshIcon = ['M21 12a9 9 0 1 1-3-6.7L21 8', 'M21 3v5h-5'];
 const backIcon = ['m15 18-6-6 6-6'];
 const kindLetters: Record<ChangedFile['kind'], string> = { modified: 'M', added: 'A', deleted: 'D', renamed: 'R', copied: 'C', untracked: 'U', conflicted: '!', 'type-changed': 'T' };
+// What a control says it does, for the info bar: its name first, then one sentence.
+const said = (title: string, description: string): Record<string, string> => ({ 'data-info-title': title, 'data-info': description });
 const kindTones: Record<ChangedFile['kind'], string> = { modified: 'info', added: 'success', deleted: 'danger', renamed: 'info', copied: 'info', untracked: 'success', conflicted: 'danger', 'type-changed': 'info' };
 
 export function parseDiff(diff: string): { sign: '+' | '-' | '@' | 'h' | ' '; line: string }[] {
@@ -76,13 +78,13 @@ export class ChangesApp {
         h('frontier-row', { padding: '3' },
           h('h2', {}, this.t('changes.heading')),
           h('frontier-spacer'),
-          h('button', { type: 'button', 'data-variant': 'ghost', 'data-size': 'small', 'aria-label': this.t('changes.refresh'), onclick: () => void this.reload() }, icon(...refreshIcon)),
+          h('button', { type: 'button', 'data-variant': 'ghost', 'data-size': 'small', 'aria-label': this.t('changes.refresh'), ...said(this.t('changes.refresh'), this.t('info.refresh')), onclick: () => void this.reload() }, icon(...refreshIcon)),
         ),
         h('frontier-scroll', {}, h('frontier-stack', { padding: '2', gap: '2' }, this.tree)),
       ),
     );
     this.root = layout === 'wide'
-      ? h('frontier-split', { class: 'changes wide' }, this.nav, h('hr'), this.detail)
+      ? h('frontier-split', { class: 'changes wide' }, this.nav, h('hr', said(this.t('info.split_title'), this.t('info.split'))), this.detail)
       : h('div', { class: 'changes compact' });
   }
 
@@ -182,7 +184,7 @@ export class ChangesApp {
     fill(this.tree, h('ul', {}, ...this.workspaces.map((workspace) => {
       const status = this.statuses.get(workspace.workspaceId);
       const count = status?.files.length ?? 0;
-      return h('li', { 'data-key': workspace.workspaceId },
+      return h('li', { 'data-key': workspace.workspaceId, ...said(workspace.name, t('info.workspace')) },
         h('span', { class: 'entry', title: `${workspace.branch} · ${this.workerTitles.get(workspace.workerId) ?? t('changes.unknown_worker')}` },
           icon(...branchIcon),
           h('span', { class: 'entry-title' }, workspace.name),
@@ -197,7 +199,7 @@ export class ChangesApp {
         icon(...branchIcon),
         h('h2', {}, t('changes.empty_heading')),
         h('p', {}, t('changes.empty')),
-        h('button', { type: 'button', onclick: () => void this.reload() }, t('changes.check_again')),
+        h('button', { type: 'button', ...said(t('changes.check_again'), t('info.check_again')), onclick: () => void this.reload() }, t('changes.check_again')),
       ));
     } else if (workspace) {
       this.drawWorkspace(workspace);
@@ -211,13 +213,13 @@ export class ChangesApp {
     const files = status?.files ?? [];
     const busy = this.committing !== null;
     const worker = this.workerTitles.get(workspace.workerId) ?? t('changes.unknown_worker');
-    const commitButton = h('button', { type: 'button', 'data-variant': 'primary', disabled: busy || files.length === 0, 'aria-busy': busy ? 'true' : undefined },
+    const commitButton = h('button', { type: 'button', 'data-variant': 'primary', disabled: busy || files.length === 0, 'aria-busy': busy ? 'true' : undefined, ...said(t('changes.commit_section'), t('info.commit')) },
       files.length === 1 ? t('changes.commit_one') : t('changes.commit', { count: files.length }));
     commitButton.addEventListener('click', () => void this.commit(workspace));
     this.message.disabled = files.length === 0 || busy;
     fill(this.detail, h('frontier-stack', { fill: true, gap: '0' },
       h('frontier-row', { padding: '4', gap: '3' },
-        this.layout === 'compact' ? h('button', { type: 'button', 'data-variant': 'ghost', 'aria-label': t('changes.back'), onclick: () => this.select(null) }, icon(...backIcon)) : null,
+        this.layout === 'compact' ? h('button', { type: 'button', 'data-variant': 'ghost', 'aria-label': t('changes.back'), ...said(t('changes.back'), t('info.back')), onclick: () => this.select(null) }, icon(...backIcon)) : null,
         h('frontier-stack', { gap: '1' },
           h('h2', {}, workspace.name),
           h('frontier-row', { wrap: true, gap: '2' },
@@ -239,9 +241,9 @@ export class ChangesApp {
         status ? h('section', { 'aria-label': t('changes.commit_section') },
           h('frontier-card', {},
             h('frontier-stack', { gap: '3' },
-              h('label', {}, t('changes.message'), this.message),
+              h('label', said(t('changes.message'), t('info.message')), t('changes.message'), this.message),
               h('frontier-row', { wrap: true },
-                h('small', {}, files.length === 0 ? t('changes.clean') : t('changes.commit_hint')),
+                files.length === 0 ? h('small', {}, t('changes.clean')) : null,
                 h('frontier-spacer'),
                 commitButton,
               ),
@@ -274,11 +276,11 @@ export class ChangesApp {
 
   private fileElement(workspace: MountedWorkspace, file: ChangedFile): HTMLElement {
     const t = this.t;
-    const diff = h('pre', { class: 'diff', tabindex: '0', role: 'region', 'aria-label': t('changes.diff_of', { path: file.path }), 'aria-busy': 'true' }, t('changes.loading'));
-    const discard = h('button', { type: 'button', 'data-variant': 'ghost', 'data-size': 'small', 'data-tone': 'danger' }, t('changes.discard'));
+    const diff = h('pre', { class: 'diff', tabindex: '0', role: 'region', 'aria-label': t('changes.diff_of', { path: file.path }), 'aria-busy': 'true', ...said(t('changes.diff_of', { path: file.path }), t('info.diff')) }, t('changes.loading'));
+    const discard = h('button', { type: 'button', 'data-variant': 'ghost', 'data-size': 'small', 'data-tone': 'danger', ...said(t('changes.discard'), t('info.discard')) }, t('changes.discard'));
     discard.addEventListener('click', () => void this.discard(workspace, file));
     const element = h('details', { class: 'file', open: this.openDiffs.has(file.path) },
-      h('summary', {},
+      h('summary', said(file.originalPath ? `${file.originalPath} → ${file.path}` : file.path, t('info.file')),
         h('frontier-badge', { 'data-tone': kindTones[file.kind], title: t(`kind.${file.kind}`), 'aria-hidden': 'true' }, kindLetters[file.kind]),
         h('span', { class: 'visually-hidden' }, t(`kind.${file.kind}`)),
         file.originalPath ? pathElement(`${file.originalPath} → ${file.path}`) : pathElement(file.path),
