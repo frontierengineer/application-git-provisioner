@@ -26,7 +26,7 @@ function review(held: readonly DeckPanel[] | null, answers: Record<string, Answe
   return { opened, run: () => registration.actions['review-changes'].run(context) };
 }
 
-const panel = (panelId: string, targetId = 't-1', key = 'changes'): DeckPanel => ({ instanceId: `i-${panelId}`, panelId, values: {}, front: false, key, title: 'Changes', targetId });
+const panel = (panelId: string, targetId = 't-1', key = 'changes'): DeckPanel => ({ instanceId: `i-${panelId}`, panelId, values: {}, front: false, key, title: 'Changes', targetId, targetMode: targetId === '' ? '' : 'multi' });
 
 test('Review changes opens the wide panel on one key, so a target brings forward the one it holds rather than gaining another', async () => {
   const empty = review([], {});
