@@ -4,21 +4,24 @@ import { mountChanges } from './src/view/changes.ts';
 const WIDE = 'changes';
 const COMPACT = 'changes-compact';
 
-// Shows the Changes panel the deck already holds, the wide one first; where
-// it holds neither, the wide one, or the compact one where the surface
-// cannot show the wide one. A surface with no deck to show it in is not a
-// fault, so it answers nothing.
+// What Changes is opened on: one thing, so a target never holds it twice.
+const KEY = 'changes';
+
+// Opens Changes in a target of the deck shown: the wide panel, or the compact
+// one where the surface cannot show the wide one. A target that already holds
+// only the compact one brings that forward rather than gaining a wide one.
+// Where nothing can open, such as a deck with no target, the answer says why.
 async function reviewChanges(context: ActionContext) {
   const held = await context.panels.inDeck();
-  const placed = held.ok ? (held.value.find(({ panelId }) => panelId === WIDE) ?? held.value.find(({ panelId }) => panelId === COMPACT)) : undefined;
-  if (placed !== undefined) {
-    const shown = await context.panels.show(placed.panelId);
-    return shown.ok || shown.unavailable ? undefined : shown;
+  const opened = held.ok ? held.value.filter(({ key, targetId }) => key === KEY && targetId !== '') : [];
+  const compactOnly = opened.some(({ panelId }) => panelId === COMPACT) && !opened.some(({ panelId }) => panelId === WIDE);
+  if (!compactOnly) {
+    const wide = await context.panels.open(WIDE, { key: KEY });
+    if (wide.ok) return undefined;
+    if (!wide.unavailable) return wide;
   }
-  const wide = await context.panels.show(WIDE);
-  if (wide.ok || !wide.unavailable) return wide.ok ? undefined : wide;
-  const compact = await context.panels.show(COMPACT);
-  return compact.ok || compact.unavailable ? undefined : compact;
+  const compact = await context.panels.open(COMPACT, { key: KEY });
+  return compact.ok ? undefined : compact;
 }
 
 export const registration = {

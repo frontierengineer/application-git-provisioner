@@ -54,7 +54,9 @@ Changes is plain HTML and `frontier-*` elements, drawn by Frontier's Design
 System in the person's own appearance. The wide panel needs a pointer and at
 least 640 by 360 pixels, and shows the list beside the chosen workspace; the
 one-at-a-time panel fits 320 by 320 and works by touch, showing the list, then
-one workspace.
+one workspace. The **Review changes** action opens Changes in a target of the
+deck shown, the area a person marks for what opens, or brings it forward where
+it is already open there; a deck with no target says so.
 
 The work is done by host methods that agents and other Applications call too,
 running git on the workspace's worker through the context. A read is cut at 20

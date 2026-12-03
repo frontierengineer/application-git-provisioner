@@ -86,7 +86,7 @@
       {
         "id": "review-changes",
         "title": "Review changes",
-        "description": "Brings Changes forward in the deck shown, which shows what changed in each mounted git workspace."
+        "description": "Opens Changes in a target of the deck shown, or brings it forward where it is already open there. Changes shows what changed in each mounted git workspace."
       }
     ]
   },
