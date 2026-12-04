@@ -2,10 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { Failure, PoolSlot, Slot, WorkspaceProvisionerImplementation } from '../../application';
+import type { Failure, ProvisionedSlots, Slot, WorkspaceProvisionerImplementation } from '../../application';
 import { registration } from '../worker.ts';
 import { branchFor } from '../src/provisioner.ts';
-import { fakeContext, instance, makeRepository, sh } from './context.ts';
+import { fakeContext, makeRepository, sh, workspace } from './context.ts';
 
 function provisioner(): { impl: WorkspaceProvisionerImplementation; base: string; repository: string; logs: { level: string; message: string }[]; stored: (key: string) => unknown } {
   const { context, base, logs } = fakeContext();
@@ -25,140 +25,153 @@ function slotOf(answer: unknown): Slot {
   return answer as Slot;
 }
 
-const mountInput = (repository: string, name: string, extra: Partial<{ activeSlotDirectories: string[]; base: string | null; configuration: Record<string, string> }> = {}) => ({
-  workspaceId: `ws-${name}`,
-  workspaceProvisioner: instance({ repository, ...extra.configuration }),
-  name,
-  activeSlotDirectories: extra.activeSlotDirectories ?? [],
-  base: extra.base ?? null,
+function slotsOf(answer: unknown): Slot[] {
+  assert.ok(answer && typeof answer === 'object' && 'slots' in answer, `expected slots, got ${JSON.stringify(answer)}`);
+  return (answer as ProvisionedSlots).slots;
+}
+
+const holder = (name: string, sessionId = `session-${name}`) => ({ sessionId, name });
+
+async function provisioned(impl: WorkspaceProvisionerImplementation, configuration: Record<string, string>, slotCount: number, slots: Slot[] = []): Promise<Slot[]> {
+  return slotsOf(await impl.provision({ workspace: workspace(configuration), slotCount, slots }));
+}
+
+test('provision makes every worktree ahead of any session, detached at the base, and called again makes only what is missing', async () => {
+  const { impl, base, repository } = provisioner();
+  const slots = await provisioned(impl, { repository }, 3);
+  assert.deepEqual(slots.map((slot) => slot.slotDirectory), [1, 2, 3].map((number) => join(base, '.frontier-worktrees', 'project', `slot-${number}`)));
+  for (const slot of slots) {
+    assert.equal(sh(slot.slotDirectory, 'git', 'rev-parse', '--abbrev-ref', 'HEAD').trim(), 'HEAD');
+    assert.equal(readFileSync(join(slot.slotDirectory, 'a.txt'), 'utf8'), 'one\n');
+  }
+  assert.deepEqual(slots[0]?.display.map((entry) => [entry.label, entry.value.length > 0]), [['Worktree', true], ['Branch', true], ['Commit', true]]);
+  assert.equal(slots[0]?.display[1]?.value, 'Free');
+  writeFileSync(join(slots[0]!.slotDirectory, 'kept.txt'), 'never removed\n');
+  const raised = await provisioned(impl, { repository }, 5, slots);
+  assert.deepEqual(raised.slice(0, 3).map((slot) => slot.slotDirectory), slots.map((slot) => slot.slotDirectory));
+  assert.equal(raised.length, 5);
+  assert.equal(readFileSync(join(slots[0]!.slotDirectory, 'kept.txt'), 'utf8'), 'never removed\n');
+  const again = await provisioned(impl, { repository }, 5, raised);
+  assert.deepEqual(again.map((slot) => slot.slotDirectory), raised.map((slot) => slot.slotDirectory));
 });
 
-test('mount gives a new name its own branch in a worktree beside the repository, and records it for review until unmount', async () => {
-  const { impl, base, repository, stored } = provisioner();
-  const slot = slotOf(await impl.mount(mountInput(repository, 'feature-x')));
-  assert.deepEqual({ ...(stored('mounted/ws-feature-x') as Record<string, unknown>), mountedAt: 0 }, {
-    workspaceId: 'ws-feature-x',
-    name: 'feature-x',
-    branch: 'frontier/feature-x',
-    workerId: 'worker-1',
-    slotDirectory: slot.slotDirectory,
-    repository,
-    workspaceProvisionerId: 'instance-1',
-    mountedAt: 0,
-  });
-  assert.equal(slot.slotDirectory, join(base, '.frontier-worktrees', 'project', 'slot-1'));
-  assert.equal(sh(slot.slotDirectory, 'git', 'symbolic-ref', '--short', 'HEAD').trim(), 'frontier/feature-x');
-  assert.deepEqual(slot.display.map((entry) => entry.label), ['Branch', 'Commit']);
-  assert.equal(slot.display[0]?.value, 'frontier/feature-x');
-  assert.equal(readFileSync(join(slot.slotDirectory, 'a.txt'), 'utf8'), 'one\n');
-  await impl.unmount({ workspaceId: 'ws-feature-x', workspaceProvisioner: instance({ repository }), slot });
-  assert.equal(stored('mounted/ws-feature-x'), undefined);
+test('provision takes a worktree already where a slot goes as that slot, and leaves a directory of other files alone', async () => {
+  const { impl, base, repository } = provisioner();
+  const root = join(base, '.frontier-worktrees', 'project');
+  mkdirSync(root, { recursive: true });
+  sh(repository, 'git', 'worktree', 'add', '-q', '-b', 'frontier/old', join(root, 'slot-1'));
+  mkdirSync(join(root, 'slot-2'));
+  writeFileSync(join(root, 'slot-2', 'mine.txt'), 'a person\'s file\n');
+  const slots = await provisioned(impl, { repository }, 2);
+  assert.deepEqual(slots.map((slot) => slot.slotDirectory), [join(root, 'slot-1'), join(root, 'slot-3')]);
+  assert.equal(sh(join(root, 'slot-1'), 'git', 'rev-parse', '--abbrev-ref', 'HEAD').trim(), 'HEAD', 'a clean worktree found there is detached');
+  assert.ok(sh(repository, 'git', 'rev-parse', 'refs/heads/frontier/old'), 'its branch stays');
+  assert.equal(readFileSync(join(root, 'slot-2', 'mine.txt'), 'utf8'), 'a person\'s file\n');
 });
 
-test('unmount keeps uncommitted work and a later mount of the name brings it back uncommitted', async () => {
-  const { impl, repository } = provisioner();
-  const first = slotOf(await impl.mount(mountInput(repository, 'feature-x')));
-  writeFileSync(join(first.slotDirectory, 'a.txt'), 'two\n');
-  writeFileSync(join(first.slotDirectory, 'new.txt'), 'brand new\n');
-  rmSync(join(first.slotDirectory, 'b.txt'));
-  mkdirSync(join(first.slotDirectory, 'node_modules'));
-  writeFileSync(join(first.slotDirectory, 'node_modules', 'ignored.js'), 'x');
-  sh(first.slotDirectory, 'git', 'commit', '-q', '-am', 'agent work', '--allow-empty');
-  writeFileSync(join(first.slotDirectory, 'a.txt'), 'three\n');
-  writeFileSync(join(first.slotDirectory, 'untracked.txt'), 'u\n');
-  const committedTip = sh(first.slotDirectory, 'git', 'rev-parse', 'HEAD').trim();
+test('a directory with no repository is given one, its first commit a README saying why, and nothing is cloned', async () => {
+  const { impl, base } = provisioner();
+  const empty = join(base, 'fresh');
+  const slots = await provisioned(impl, { repository: empty }, 1);
+  assert.equal(slots.length, 1);
+  assert.match(readFileSync(join(empty, 'README.md'), 'utf8'), /Frontier made this repository at .*fresh because a git workspace was set up here[\s\S]*clone the repository you want in its place/);
+  assert.equal(sh(empty, 'git', 'log', '--format=%s').trim(), 'Make a repository for Frontier');
+  assert.equal(existsSync(join(slots[0]!.slotDirectory, 'README.md')), true);
 
-  assert.equal(await impl.unmount({ workspaceId: 'ws-feature-x', workspaceProvisioner: instance({ repository }), slot: first }), undefined);
-  assert.equal(sh(first.slotDirectory, 'git', 'status', '--porcelain').trim(), '');
-  assert.equal(sh(first.slotDirectory, 'git', 'rev-parse', '--abbrev-ref', 'HEAD').trim(), 'HEAD');
-  assert.match(sh(repository, 'git', 'rev-parse', 'refs/frontier/wip/frontier/feature-x').trim(), /^[0-9a-f]{40}$/);
-  assert.equal(sh(repository, 'git', 'rev-parse', 'frontier/feature-x').trim(), committedTip);
-
-  const second = slotOf(await impl.mount(mountInput(repository, 'feature-x')));
-  assert.equal(readFileSync(join(second.slotDirectory, 'a.txt'), 'utf8'), 'three\n');
-  assert.equal(readFileSync(join(second.slotDirectory, 'untracked.txt'), 'utf8'), 'u\n');
-  assert.equal(existsSync(join(second.slotDirectory, 'b.txt')), false);
-  const status = sh(second.slotDirectory, 'git', 'status', '--porcelain').split('\n').filter(Boolean).sort();
-  assert.deepEqual(status, [' M a.txt', '?? new.txt', '?? untracked.txt']);
-  assert.equal(sh(second.slotDirectory, 'git', 'rev-parse', 'HEAD').trim(), committedTip);
-  assert.throws(() => sh(repository, 'git', 'rev-parse', '--verify', '--quiet', 'refs/frontier/wip/frontier/feature-x'));
+  const withFiles = join(base, 'notes');
+  mkdirSync(withFiles);
+  writeFileSync(join(withFiles, 'README.md'), 'mine\n');
+  await provisioned(impl, { repository: withFiles }, 1);
+  assert.equal(readFileSync(join(withFiles, 'README.md'), 'utf8'), 'mine\n');
+  assert.equal(sh(withFiles, 'git', 'ls-files').trim(), 'FRONTIER-README.md');
+  assert.equal(failureOf(await impl.provision({ workspace: workspace({}), slotCount: 1, slots: [] })).field, 'repository');
 });
 
-test('a mount skips the slots other mounted workspaces hold', async () => {
-  const { impl, repository } = provisioner();
-  const first = slotOf(await impl.mount(mountInput(repository, 'one')));
-  const second = slotOf(await impl.mount(mountInput(repository, 'two', { activeSlotDirectories: [first.slotDirectory] })));
-  assert.notEqual(second.slotDirectory, first.slotDirectory);
-  assert.match(second.slotDirectory, /slot-2$/);
-  await impl.unmount({ workspaceId: 'ws-one', workspaceProvisioner: instance({ repository }), slot: first });
-  const third = slotOf(await impl.mount(mountInput(repository, 'three', { activeSlotDirectories: [second.slotDirectory] })));
-  assert.equal(third.slotDirectory, first.slotDirectory);
-  assert.equal(sh(third.slotDirectory, 'git', 'symbolic-ref', '--short', 'HEAD').trim(), 'frontier/three');
-});
-
-test('a new name starts from the base it names, and an existing name ignores the base', async () => {
-  const { impl, repository } = provisioner();
+test('take puts a session on its own branch from the base, and release keeps its uncommitted work as a marked commit that the next take undoes', async () => {
+  const { impl, repository, stored } = provisioner();
   sh(repository, 'git', 'checkout', '-q', '-b', 'release');
   writeFileSync(join(repository, 'release.txt'), 'r\n');
   sh(repository, 'git', 'add', '-A');
   sh(repository, 'git', 'commit', '-q', '-m', 'release');
   sh(repository, 'git', 'checkout', '-q', 'main');
-  const slot = slotOf(await impl.mount(mountInput(repository, 'from-release', { base: 'release' })));
-  assert.equal(existsSync(join(slot.slotDirectory, 'release.txt')), true);
-  await impl.unmount({ workspaceId: 'w', workspaceProvisioner: instance({ repository }), slot });
-  const again = slotOf(await impl.mount(mountInput(repository, 'from-release', { base: 'main' })));
-  assert.equal(existsSync(join(again.slotDirectory, 'release.txt')), true);
+  const configuration = { repository, base: 'release' };
+  const [first, second] = await provisioned(impl, configuration, 2);
+  const taken = slotOf(await impl.take({ workspace: workspace(configuration), slot: first!, holder: holder('feature-x') }));
+  assert.equal(taken.slotDirectory, first!.slotDirectory);
+  assert.equal(sh(taken.slotDirectory, 'git', 'symbolic-ref', '--short', 'HEAD').trim(), 'frontier/feature-x');
+  assert.equal(taken.display[1]?.value, 'frontier/feature-x');
+  assert.equal(existsSync(join(taken.slotDirectory, 'release.txt')), true, 'a new branch starts from the base');
+  assert.deepEqual({ ...(stored('held/session-feature-x') as Record<string, unknown>), takenAt: 0 }, {
+    sessionId: 'session-feature-x',
+    workName: 'feature-x',
+    branch: 'frontier/feature-x',
+    workerId: 'worker-1',
+    slotDirectory: taken.slotDirectory,
+    repository,
+    workspaceId: 'workspace-1',
+    takenAt: 0,
+  });
 
-  const unknown = await impl.mount(mountInput(repository, 'other', { base: 'no-such-branch' }));
-  assert.deepEqual(unknown, {
+  sh(taken.slotDirectory, 'git', 'commit', '-q', '--allow-empty', '-m', 'agent work');
+  const committedTip = sh(taken.slotDirectory, 'git', 'rev-parse', 'HEAD').trim();
+  writeFileSync(join(taken.slotDirectory, 'a.txt'), 'three\n');
+  writeFileSync(join(taken.slotDirectory, 'untracked.txt'), 'u\n');
+  rmSync(join(taken.slotDirectory, 'b.txt'));
+  mkdirSync(join(taken.slotDirectory, 'node_modules'));
+  writeFileSync(join(taken.slotDirectory, 'node_modules', 'ignored.js'), 'x');
+  assert.equal(await impl.release({ workspace: workspace(configuration), slot: taken, holder: holder('feature-x') }), undefined);
+  assert.equal(stored('held/session-feature-x'), undefined);
+  assert.equal(sh(taken.slotDirectory, 'git', 'rev-parse', '--abbrev-ref', 'HEAD').trim(), 'HEAD', 'the worktree is detached, so the branch is free');
+  assert.equal(sh(taken.slotDirectory, 'git', 'status', '--porcelain').trim(), '');
+  const marked = sh(repository, 'git', 'log', '-1', '--format=%B', 'frontier/feature-x');
+  assert.match(marked, /^Work in progress of feature-x, kept by Frontier\n\nFrontier-Work-In-Progress: feature-x/);
+  assert.equal(sh(repository, 'git', 'rev-parse', 'frontier/feature-x^').trim(), committedTip);
+  assert.equal(sh(repository, 'git', 'show', 'frontier/feature-x:untracked.txt'), 'u\n');
+
+  const back = slotOf(await impl.take({ workspace: workspace(configuration), slot: second!, holder: holder('feature-x', 'session-later') }));
+  assert.equal(back.slotDirectory, second!.slotDirectory, 'the work follows the branch into whichever worktree is taken');
+  assert.equal(sh(back.slotDirectory, 'git', 'rev-parse', 'HEAD').trim(), committedTip, 'the marked commit is undone');
+  assert.equal(readFileSync(join(back.slotDirectory, 'a.txt'), 'utf8'), 'three\n');
+  assert.deepEqual(sh(back.slotDirectory, 'git', 'status', '--porcelain').split('\n').filter(Boolean).sort(), [' D b.txt', ' M a.txt', '?? untracked.txt']);
+  assert.equal(sh(repository, 'git', 'for-each-ref', 'refs/frontier').trim(), '', 'no ref outside the branch is used');
+});
+
+test('a branch another worktree has checked out is refused, and an unknown base or a gone worktree says so', async () => {
+  const { impl, repository } = provisioner();
+  const [first, second] = await provisioned(impl, { repository }, 2);
+  slotOf(await impl.take({ workspace: workspace({ repository }), slot: first!, holder: holder('busy') }));
+  const twice = failureOf(await impl.take({ workspace: workspace({ repository }), slot: second!, holder: holder('busy', 'session-other') }));
+  assert.match(twice.message, /^The branch frontier\/busy is checked out at /);
+  sh(repository, 'git', 'checkout', '-q', '-b', 'frontier/home');
+  assert.match(failureOf(await impl.take({ workspace: workspace({ repository }), slot: second!, holder: holder('home') })).message, /^The branch frontier\/home is checked out at /);
+  assert.deepEqual(await impl.take({ workspace: workspace({ repository, base: 'no-such-branch' }), slot: second!, holder: holder('other') }), {
     ok: false,
     message: `There is no branch or commit named no-such-branch in ${repository}. Name one that exists.`,
     retriable: false,
     field: 'base',
   });
+  rmSync(second!.slotDirectory, { recursive: true, force: true });
+  assert.match(failureOf(await impl.take({ workspace: workspace({ repository }), slot: second!, holder: holder('third') })).message, /^The worktree .* is not there/);
 });
 
-test('a new name starts from the remote default branch when there is one', async () => {
+test('work left uncommitted in a worktree no session released is kept on its branch before the worktree is taken', async () => {
+  const { impl, repository, logs } = provisioner();
+  const [slot] = await provisioned(impl, { repository }, 1);
+  const crashed = slotOf(await impl.take({ workspace: workspace({ repository }), slot: slot!, holder: holder('crashed') }));
+  writeFileSync(join(crashed.slotDirectory, 'precious.txt'), 'do not lose\n');
+  const next = slotOf(await impl.take({ workspace: workspace({ repository }), slot: slot!, holder: holder('next') }));
+  assert.equal(sh(next.slotDirectory, 'git', 'symbolic-ref', '--short', 'HEAD').trim(), 'frontier/next');
+  assert.equal(sh(repository, 'git', 'show', 'frontier/crashed:precious.txt'), 'do not lose\n');
+  assert.ok(logs.some((line) => line.message === 'Kept uncommitted work left in a worktree'));
+  await impl.release({ workspace: workspace({ repository }), slot: next, holder: holder('next') });
+  const back = slotOf(await impl.take({ workspace: workspace({ repository }), slot: slot!, holder: holder('crashed') }));
+  assert.equal(readFileSync(join(back.slotDirectory, 'precious.txt'), 'utf8'), 'do not lose\n');
+  assert.equal(sh(back.slotDirectory, 'git', 'status', '--porcelain').trim(), '?? precious.txt');
+});
+
+test('with no git on the worker, provision and take say so, before anything else is judged', async () => {
   const { impl, base, repository } = provisioner();
-  const origin = join(base, 'origin.git');
-  sh(base, 'git', 'clone', '-q', '--bare', repository, origin);
-  const clone = join(base, 'clone');
-  sh(base, 'git', 'clone', '-q', origin, clone);
-  sh(clone, 'git', 'checkout', '-q', '-b', 'local-only');
-  writeFileSync(join(clone, 'local.txt'), 'l\n');
-  sh(clone, 'git', 'add', '-A');
-  sh(clone, 'git', 'commit', '-q', '-m', 'local');
-  const slot = slotOf(await impl.mount(mountInput(clone, 'task')));
-  assert.equal(existsSync(join(slot.slotDirectory, 'local.txt')), false);
-});
-
-test('a branch checked out in the repository itself is refused', async () => {
-  const { impl, repository } = provisioner();
-  sh(repository, 'git', 'checkout', '-q', '-b', 'frontier/busy');
-  const answer = await impl.mount(mountInput(repository, 'busy'));
-  assert.equal(answer && 'ok' in answer && answer.ok, false);
-  assert.match((answer as { message: string }).message, /^The branch frontier\/busy is checked out at /);
-});
-
-test('a repository that is not there is cloned from the configured remote, and otherwise refused', async () => {
-  const { impl, base, repository } = provisioner();
-  const missing = join(base, 'nowhere');
-  const refused = await impl.mount(mountInput(missing, 'x'));
-  assert.deepEqual(refused, {
-    ok: false,
-    message: `${missing} is not a git repository. Set the repository to a git checkout, or set a URL to clone from.`,
-    retriable: false,
-    field: 'repository',
-  });
-  const cloned = slotOf(await impl.mount(mountInput(join(base, 'cloned'), 'x', { configuration: { remote: repository } })));
-  assert.equal(readFileSync(join(cloned.slotDirectory, 'a.txt'), 'utf8'), 'one\n');
-  const badRemote = await impl.mount(mountInput(join(base, 'cloned-bad'), 'x', { configuration: { remote: join(base, 'no-such-remote') } }));
-  assert.equal(failureOf(badRemote).retriable, true);
-  assert.equal(await impl.mount({ ...mountInput('', 'x'), workspaceProvisioner: instance({}) }).then((answer) => (answer as { field?: string }).field), 'repository');
-});
-
-test('with no git on the worker, mount and provision say so, before anything else is judged', async () => {
-  const { impl, base, repository } = provisioner();
+  const [slot] = await provisioned(impl, { repository }, 1);
   const path = process.env.PATH;
   process.env.PATH = join(base, 'no-git-here');
   try {
@@ -167,131 +180,92 @@ test('with no git on the worker, mount and provision say so, before anything els
       message: 'git is not installed on this worker, or not on the PATH its Worker runs with. Git worktrees runs git for every workspace: install git there, then try again.',
       retriable: false,
     };
-    assert.deepEqual(await impl.mount(mountInput(repository, 'x')), expected);
-    assert.deepEqual(await impl.mount(mountInput(join(base, 'nowhere'), 'x')), expected);
-    assert.deepEqual(await impl.provision?.({ workspaceProvisioner: instance({ repository }), cap: 1, activeSlotDirectories: [] }), expected);
+    assert.deepEqual(await impl.provision({ workspace: workspace({ repository }), slotCount: 1, slots: [] }), expected);
+    assert.deepEqual(await impl.provision({ workspace: workspace({ repository: join(base, 'nowhere') }), slotCount: 1, slots: [] }), expected);
+    assert.deepEqual(await impl.take({ workspace: workspace({ repository }), slot: slot!, holder: holder('x') }), expected);
   } finally {
     process.env.PATH = path;
   }
 });
 
-test('remove deletes the branch and the saved work', async () => {
-  const { impl, repository } = provisioner();
-  const slot = slotOf(await impl.mount(mountInput(repository, 'gone')));
-  writeFileSync(join(slot.slotDirectory, 'dirty.txt'), 'd\n');
-  await impl.unmount({ workspaceId: 'ws-gone', workspaceProvisioner: instance({ repository }), slot });
-  assert.ok(sh(repository, 'git', 'rev-parse', 'refs/frontier/wip/frontier/gone'));
-  assert.equal(await impl.remove!({ workspaceId: 'ws-gone', workspaceProvisioner: instance({ repository }), name: 'gone' }), undefined);
-  assert.throws(() => sh(repository, 'git', 'rev-parse', '--verify', '--quiet', 'refs/heads/frontier/gone'));
-  assert.throws(() => sh(repository, 'git', 'rev-parse', '--verify', '--quiet', 'refs/frontier/wip/frontier/gone'));
-});
-
-test('remove deletes the branch of a workspace whose worktree directory is gone', async () => {
-  const { impl, repository } = provisioner();
-  const slot = slotOf(await impl.mount(mountInput(repository, 'lost')));
-  rmSync(slot.slotDirectory, { recursive: true, force: true });
-  assert.equal(await impl.remove!({ workspaceId: 'ws-lost', workspaceProvisioner: instance({ repository }), name: 'lost' }), undefined);
-  assert.throws(() => sh(repository, 'git', 'rev-parse', '--verify', '--quiet', 'refs/heads/frontier/lost'));
-  assert.ok(!sh(repository, 'git', 'worktree', 'list', '--porcelain').includes(slot.slotDirectory), 'the lost worktree is no longer registered');
-});
-
-test('checkSlot says present, gone only when the repository is healthy, and fails when it cannot tell', async () => {
+test('teardown removes the free worktrees it is given and keeps every branch, but removes nothing while one holds uncommitted changes', async () => {
   const { impl, base, repository } = provisioner();
-  const slot = slotOf(await impl.mount(mountInput(repository, 'check')));
-  const check = (configuration: Record<string, string>, which: Slot) =>
-    impl.checkSlot!({ workspaceId: 'w', workspaceProvisioner: instance(configuration), name: 'check', slot: which });
-  assert.deepEqual(await check({ repository }, slot), { present: true });
-  rmSync(slot.slotDirectory, { recursive: true, force: true });
-  assert.deepEqual(await check({ repository }, slot), { present: false });
-  const unknown = await check({ repository: join(base, 'missing-repo') }, slot);
-  assert.equal(failureOf(unknown).retriable, true);
-  assert.deepEqual(await check({ repository }, { slotDirectory: '', display: [] }), { present: true });
-});
-
-test('provision fills the pool to its cap with free worktrees, and does it once', async () => {
-  const { impl, repository } = provisioner();
-  const input = { workspaceProvisioner: instance({ repository }), cap: 3, activeSlotDirectories: [] };
-  assert.equal(await impl.provision!(input), undefined);
-  assert.equal(await impl.provision!(input), undefined);
-  const slots = (await impl.listSlots!({ workspaceProvisioner: instance({ repository }) })) as PoolSlot[];
-  assert.equal(slots.length, 3);
-  assert.deepEqual(slots.map((slot) => slot.display[0]?.value), ['Free', 'Free', 'Free']);
-  assert.ok(slots.every((slot) => typeof slot.sizeBytes === 'number' && slot.sizeBytes > 0));
-  const mounted = slotOf(await impl.mount(mountInput(repository, 'uses-pool')));
-  assert.equal(mounted.slotDirectory, slots[0]?.slotDirectory);
-  const after = (await impl.listSlots!({ workspaceProvisioner: instance({ repository }) })) as PoolSlot[];
-  assert.equal(after[0]?.display[0]?.value, 'frontier/uses-pool');
-});
-
-test('measure reports size and last use, mounted and unmounted', async () => {
-  const { impl, repository } = provisioner();
-  const slot = slotOf(await impl.mount(mountInput(repository, 'sized')));
-  writeFileSync(join(slot.slotDirectory, 'big.txt'), 'x'.repeat(5000));
-  const mounted = await impl.measure!({ workspaceId: 'w', workspaceProvisioner: instance({ repository }), name: 'sized', slot });
-  assert.ok(mounted && 'sizeBytes' in mounted && (mounted.sizeBytes ?? 0) > 5000);
-  assert.ok(mounted && 'lastUsedAt' in mounted && (mounted.lastUsedAt ?? 0) > Date.now() - 60_000);
-  await impl.unmount({ workspaceId: 'w', workspaceProvisioner: instance({ repository }), slot });
-  const unmounted = await impl.measure!({ workspaceId: 'w', workspaceProvisioner: instance({ repository }), name: 'sized', slot: null });
-  assert.ok(unmounted && 'sizeBytes' in unmounted && unmounted.sizeBytes === 5000);
-  assert.ok(unmounted && 'lastUsedAt' in unmounted && (unmounted.lastUsedAt ?? 0) > 0);
-  assert.deepEqual(await impl.measure!({ workspaceId: 'w', workspaceProvisioner: instance({ repository }), name: 'never', slot: null }), { sizeBytes: null, lastUsedAt: null });
-});
-
-test('teardown removes the free worktrees, keeps the held ones and every branch, and refuses an overlapping pool', async () => {
-  const { impl, base, repository } = provisioner();
-  await impl.provision!({ workspaceProvisioner: instance({ repository }), cap: 2, activeSlotDirectories: [] });
-  const held = slotOf(await impl.mount(mountInput(repository, 'held')));
-  const free = slotOf(await impl.mount(mountInput(repository, 'free', { activeSlotDirectories: [held.slotDirectory] })));
-  writeFileSync(join(free.slotDirectory, 'left.txt'), 'left behind\n');
-  assert.equal(await impl.teardown!({ workspaceProvisioner: instance({ repository }), activeSlotDirectories: [held.slotDirectory] }), undefined);
-  assert.equal(existsSync(held.slotDirectory), true);
-  assert.equal(existsSync(free.slotDirectory), false);
-  assert.ok(sh(repository, 'git', 'rev-parse', 'refs/heads/frontier/free'));
-  assert.ok(sh(repository, 'git', 'rev-parse', 'refs/frontier/wip/frontier/free'));
-  const overlap = await impl.teardown!({ workspaceProvisioner: instance({ repository, poolDirectory: join(repository, 'pool') }), activeSlotDirectories: [] });
-  assert.equal(failureOf(overlap).field, 'poolDirectory');
-  assert.equal(existsSync(join(base, '.frontier-worktrees', 'project')), true);
-  await impl.teardown!({ workspaceProvisioner: instance({ repository }), activeSlotDirectories: [] });
+  const slots = await provisioned(impl, { repository }, 3);
+  const taken = slotOf(await impl.take({ workspace: workspace({ repository }), slot: slots[0]!, holder: holder('kept') }));
+  await impl.release({ workspace: workspace({ repository }), slot: taken, holder: holder('kept') });
+  writeFileSync(join(slots[2]!.slotDirectory, 'left.txt'), 'left behind\n');
+  const refused = failureOf(await impl.teardown!({ workspace: workspace({ repository }), slots: slots.slice(1) }));
+  assert.match(refused.message, new RegExp(`uncommitted changes no session kept, so nothing was removed: ${slots[2]!.slotDirectory}\\.`));
+  assert.ok(slots.every((slot) => existsSync(slot.slotDirectory)));
+  rmSync(join(slots[2]!.slotDirectory, 'left.txt'));
+  assert.equal(await impl.teardown!({ workspace: workspace({ repository }), slots: slots.slice(1) }), undefined);
+  assert.deepEqual(slots.map((slot) => existsSync(slot.slotDirectory)), [true, false, false]);
+  assert.equal(await impl.teardown!({ workspace: workspace({ repository }), slots }), undefined);
   assert.equal(existsSync(join(base, '.frontier-worktrees')), false);
+  assert.ok(sh(repository, 'git', 'rev-parse', 'refs/heads/frontier/kept'), 'a session\'s branch stays');
+  assert.equal(readFileSync(join(repository, 'a.txt'), 'utf8'), 'one\n', 'the repository stays');
+  const overlap = await impl.teardown!({ workspace: workspace({ repository, poolDirectory: join(repository, 'pool') }), slots: [] });
+  assert.equal(failureOf(overlap).field, 'poolDirectory');
+});
+
+test('provision that makes some worktrees and then fails answers those that stand with a problem, and a Failure when it made none', async () => {
+  const { impl, base, repository } = provisioner();
+  const root = join(base, '.frontier-worktrees', 'project');
+  const first = await provisioned(impl, { repository }, 1);
+  writeFileSync(join(root, 'slot-3'), 'a file where a worktree would go\n');
+  const partial = await impl.provision({ workspace: workspace({ repository }), slotCount: 4, slots: first });
+  assert.ok(partial && typeof partial === 'object' && 'slots' in partial, `expected slots, got ${JSON.stringify(partial)}`);
+  assert.deepEqual(partial.slots.map((slot) => slot.slotDirectory), [join(root, 'slot-1'), join(root, 'slot-2')]);
+  assert.match(partial.problem ?? '', /^Adding worktrees for .* did not finish: /);
+  assert.equal(sh(join(root, 'slot-2'), 'git', 'rev-parse', '--abbrev-ref', 'HEAD').trim(), 'HEAD');
+  const none = failureOf(await impl.provision({ workspace: workspace({ repository }), slotCount: 4, slots: partial.slots }));
+  assert.match(none.message, /^Adding worktrees for .* did not finish: /);
+  assert.equal(none.retriable, true);
+  assert.deepEqual(partial.slots.map((slot) => existsSync(slot.slotDirectory)), [true, true]);
+});
+
+test('teardown that removes some worktrees and then fails answers those still standing and why', async () => {
+  const { impl, repository } = provisioner();
+  const slots = await provisioned(impl, { repository }, 3);
+  sh(repository, 'git', 'worktree', 'lock', slots[1]!.slotDirectory);
+  const left = await impl.teardown!({ workspace: workspace({ repository }), slots });
+  assert.ok(left && typeof left === 'object' && 'slots' in left && !('ok' in left), `expected slots left, got ${JSON.stringify(left)}`);
+  assert.deepEqual(left.slots.map((slot) => slot.slotDirectory), [slots[1]!.slotDirectory, slots[2]!.slotDirectory]);
+  assert.match(left.problem, /^Removing the worktrees of .* did not finish: /);
+  assert.deepEqual(slots.map((slot) => existsSync(slot.slotDirectory)), [false, true, true]);
+  sh(repository, 'git', 'worktree', 'unlock', slots[1]!.slotDirectory);
+  assert.equal(await impl.teardown!({ workspace: workspace({ repository }), slots: left.slots }), undefined);
+  assert.deepEqual(slots.map((slot) => existsSync(slot.slotDirectory)), [false, false, false]);
+});
+
+test('measure reports a worktree\'s size and last change, held or free', async () => {
+  const { impl, repository } = provisioner();
+  const [slot] = await provisioned(impl, { repository }, 1);
+  writeFileSync(join(slot!.slotDirectory, 'big.txt'), 'x'.repeat(5000));
+  const measured = await impl.measure!({ workspace: workspace({ repository }), slot: slot! });
+  assert.ok(measured && 'sizeBytes' in measured && (measured.sizeBytes ?? 0) > 5000);
+  assert.ok(measured && 'lastUsedAt' in measured && (measured.lastUsedAt ?? 0) > Date.now() - 60_000);
+  rmSync(slot!.slotDirectory, { recursive: true, force: true });
+  assert.deepEqual(await impl.measure!({ workspace: workspace({ repository }), slot: slot! }), { sizeBytes: null, lastUsedAt: null });
 });
 
 test('a stale lock left by a killed git is cleared, and a fresh one is reported as retriable', async () => {
   const { impl, repository } = provisioner();
-  const first = slotOf(await impl.mount(mountInput(repository, 'locked')));
+  const [slot] = await provisioned(impl, { repository }, 1);
   const lock = join(repository, '.git', 'refs', 'heads', 'frontier', 'blocked.lock');
+  mkdirSync(join(repository, '.git', 'refs', 'heads', 'frontier'), { recursive: true });
   writeFileSync(lock, '');
-  const blocked = await impl.mount(mountInput(repository, 'blocked', { activeSlotDirectories: [first.slotDirectory] }));
-  assert.equal(failureOf(blocked).retriable, true);
-  assert.match((blocked as { message: string }).message, /^Preparing a worktree for blocked in /);
+  const blocked = failureOf(await impl.take({ workspace: workspace({ repository }), slot: slot!, holder: holder('blocked') }));
+  assert.equal(blocked.retriable, true);
+  assert.match(blocked.message, /^Setting blocked up in the worktree /);
   const old = new Date(Date.now() - 10 * 60 * 1000);
   utimesSync(lock, old, old);
-  const unblocked = slotOf(await impl.mount(mountInput(repository, 'blocked', { activeSlotDirectories: [first.slotDirectory] })));
+  const unblocked = slotOf(await impl.take({ workspace: workspace({ repository }), slot: slot!, holder: holder('blocked') }));
   assert.equal(sh(unblocked.slotDirectory, 'git', 'symbolic-ref', '--short', 'HEAD').trim(), 'frontier/blocked');
   assert.equal(existsSync(lock), false);
 });
 
-test('uncommitted work left in a free worktree is kept before the worktree is reused', async () => {
-  const { impl, repository, logs } = provisioner();
-  const slot = slotOf(await impl.mount(mountInput(repository, 'crashed')));
-  writeFileSync(join(slot.slotDirectory, 'precious.txt'), 'do not lose\n');
-  const reused = slotOf(await impl.mount(mountInput(repository, 'next')));
-  assert.equal(reused.slotDirectory, slot.slotDirectory);
-  assert.equal(sh(repository, 'git', 'show', 'refs/frontier/wip/frontier/crashed:precious.txt'), 'do not lose\n');
-  assert.ok(logs.some((line) => line.message === 'Kept uncommitted work left in a free worktree'));
-  await impl.unmount({ workspaceId: 'ws-next', workspaceProvisioner: instance({ repository }), slot: reused });
-  const back = slotOf(await impl.mount(mountInput(repository, 'crashed')));
-  assert.equal(readFileSync(join(back.slotDirectory, 'precious.txt'), 'utf8'), 'do not lose\n');
-
-  sh(back.slotDirectory, 'git', 'checkout', '-q', '--detach');
-  writeFileSync(join(back.slotDirectory, 'other.txt'), 'detached work\n');
-  const fourth = slotOf(await impl.mount(mountInput(repository, 'fourth')));
-  assert.equal(fourth.slotDirectory, back.slotDirectory);
-  const kept = sh(repository, 'git', 'for-each-ref', '--format=%(refname)', 'refs/frontier/leftover').trim();
-  assert.match(kept, /^refs\/frontier\/leftover\/slot-1-\d+$/);
-  assert.equal(sh(repository, 'git', 'show', `${kept}:other.txt`), 'detached work\n');
-});
-
-test('a workspace name is cleaned into a valid branch name', () => {
+test('a work name is cleaned into a valid branch name', () => {
   assert.equal(branchFor('frontier/', 'Fix login bug'), 'frontier/Fix-login-bug');
   assert.equal(branchFor('frontier/', 'team/.hidden..x.lock'), 'frontier/team/hidden.x-lock');
   assert.match(branchFor('frontier/', '...'), /^frontier\/workspace-[0-9a-f]{10}$/);

@@ -1,5 +1,5 @@
 import type { PanelContext, Result, Subscription } from '../../../application';
-import type { CommitOutcome, MountedWorkspace } from '../records.ts';
+import type { CommitOutcome, HeldWorktree } from '../records.ts';
 import type { ChangedFile, Commit, CommitMessage, WorkspaceStatus } from '../review.ts';
 import { text } from '../text.ts';
 import { fill, h, icon, style } from './dom.ts';
@@ -39,12 +39,12 @@ function pathElement(path: string): HTMLElement {
 /** Wide shows the list beside the workspace chosen; compact shows one, then the other. */
 export type Layout = 'wide' | 'compact';
 
-type Committing = { workspaceId: string; sawCommitting: boolean; subscription: Subscription | null; step: string };
+type Committing = { sessionId: string; sawCommitting: boolean; subscription: Subscription | null; step: string };
 
 export class ChangesApp {
   private readonly context: PanelContext;
   private readonly layout: Layout;
-  private workspaces: MountedWorkspace[] = [];
+  private workspaces: HeldWorktree[] = [];
   private statuses = new Map<string, WorkspaceStatus>();
   private workerTitles = new Map<string, string>();
   private selected: string | null;
@@ -96,7 +96,7 @@ export class ChangesApp {
 
   async start(): Promise<void> {
     document.body.append(style(css), this.root);
-    this.context.store.watch('mounted/', () => void this.reload());
+    this.context.store.watch('held/', () => void this.reload());
     this.context.lifecycle.onFocus(() => void this.reload());
     const timer = window.setInterval(() => {
       if (this.context.lifecycle.isFocused() || this.committing) void this.reload();
@@ -128,7 +128,7 @@ export class ChangesApp {
   }
 
   private async read(): Promise<void> {
-    const listed = await this.call<{ workspaces: MountedWorkspace[] }>('list-workspaces');
+    const listed = await this.call<{ workspaces: HeldWorktree[] }>('list-workspaces');
     if (!listed.ok) {
       this.loadProblem = listed.message;
       this.draw();
@@ -138,13 +138,13 @@ export class ChangesApp {
     const workers = await this.context.workers.list();
     if (workers.ok) for (const worker of workers.value) this.workerTitles.set(worker.id, worker.title());
     this.loadProblem = '';
-    const statuses = await Promise.all(this.workspaces.map(async (workspace) => [workspace.workspaceId, await this.call<WorkspaceStatus>('workspace-status', { workspaceId: workspace.workspaceId })] as const));
+    const statuses = await Promise.all(this.workspaces.map(async (workspace) => [workspace.sessionId, await this.call<WorkspaceStatus>('workspace-status', { sessionId: workspace.sessionId })] as const));
     this.statuses.clear();
     for (const [id, status] of statuses) if (status.ok) this.statuses.set(id, status.value);
-    if (this.selected !== null && !this.workspaces.some((workspace) => workspace.workspaceId === this.selected)) this.selected = null;
-    if (this.selected === null && this.layout === 'wide') this.selected = this.workspaces[0]?.workspaceId ?? null;
+    if (this.selected !== null && !this.workspaces.some((workspace) => workspace.sessionId === this.selected)) this.selected = null;
+    if (this.selected === null && this.layout === 'wide') this.selected = this.workspaces[0]?.sessionId ?? null;
     if (this.selected) {
-      const log = await this.call<{ commits: Commit[] }>('workspace-log', { workspaceId: this.selected, limit: 15 });
+      const log = await this.call<{ commits: Commit[] }>('workspace-log', { sessionId: this.selected, limit: 15 });
       this.log = log.ok ? log.value.commits : [];
       const status = statuses.find(([id]) => id === this.selected)?.[1];
       this.loadProblem = status && !status.ok ? status.message : '';
@@ -157,14 +157,14 @@ export class ChangesApp {
   // then read from the workspace's status, once it has been seen under way.
   private followCommit(): void {
     if (!this.committing) return;
-    const last: CommitOutcome | null = this.statuses.get(this.committing.workspaceId)?.lastCommit ?? null;
+    const last: CommitOutcome | null = this.statuses.get(this.committing.sessionId)?.lastCommit ?? null;
     if (last?.state === 'committing') this.committing.sawCommitting = true;
     else if (last && this.committing.sawCommitting) this.finishCommit(last);
   }
 
-  private select(workspaceId: string | null): void {
-    this.selected = workspaceId;
-    this.context.surfacePreferences.set('selected', workspaceId);
+  private select(sessionId: string | null): void {
+    this.selected = sessionId;
+    this.context.surfacePreferences.set('selected', sessionId);
     this.notice = '';
     this.problem = '';
     this.openDiffs.clear();
@@ -182,18 +182,18 @@ export class ChangesApp {
     const t = this.t;
     this.tree.setAttribute('selected', this.selected ?? '');
     fill(this.tree, h('ul', {}, ...this.workspaces.map((workspace) => {
-      const status = this.statuses.get(workspace.workspaceId);
+      const status = this.statuses.get(workspace.sessionId);
       const count = status?.files.length ?? 0;
-      return h('li', { 'data-key': workspace.workspaceId, ...said(workspace.name, t('info.workspace')) },
+      return h('li', { 'data-key': workspace.sessionId, ...said(workspace.workName, t('info.workspace')) },
         h('span', { class: 'entry', title: `${workspace.branch} · ${this.workerTitles.get(workspace.workerId) ?? t('changes.unknown_worker')}` },
           icon(...branchIcon),
-          h('span', { class: 'entry-title' }, workspace.name),
+          h('span', { class: 'entry-title' }, workspace.workName),
           h('frontier-badge', { class: 'count', 'data-tone': status ? (count > 0 ? 'warning' : 'muted') : 'danger' },
             status ? t(count === 1 ? 'changes.one_change' : 'changes.count', { count }) : t('changes.unknown')),
         ),
       );
     })));
-    const workspace = this.workspaces.find((entry) => entry.workspaceId === this.selected) ?? null;
+    const workspace = this.workspaces.find((entry) => entry.sessionId === this.selected) ?? null;
     if (this.workspaces.length === 0) {
       fill(this.detail, h('frontier-empty', {},
         icon(...branchIcon),
@@ -207,9 +207,9 @@ export class ChangesApp {
     if (this.layout === 'compact') fill(this.root, workspace || this.workspaces.length === 0 ? this.detail : this.nav);
   }
 
-  private drawWorkspace(workspace: MountedWorkspace): void {
+  private drawWorkspace(workspace: HeldWorktree): void {
     const t = this.t;
-    const status = this.statuses.get(workspace.workspaceId) ?? null;
+    const status = this.statuses.get(workspace.sessionId) ?? null;
     const files = status?.files ?? [];
     const busy = this.committing !== null;
     const worker = this.workerTitles.get(workspace.workerId) ?? t('changes.unknown_worker');
@@ -221,7 +221,7 @@ export class ChangesApp {
       h('frontier-row', { padding: '4', gap: '3' },
         this.layout === 'compact' ? h('button', { type: 'button', 'data-variant': 'ghost', 'aria-label': t('changes.back'), ...said(t('changes.back'), t('info.back')), onclick: () => this.select(null) }, icon(...backIcon)) : null,
         h('frontier-stack', { gap: '1' },
-          h('h2', {}, workspace.name),
+          h('h2', {}, workspace.workName),
           h('frontier-row', { wrap: true, gap: '2' },
             h('frontier-badge', { 'data-tone': files.length > 0 ? 'warning' : 'success' }, t(files.length === 1 ? 'changes.one_change' : 'changes.count', { count: files.length })),
             h('small', {}, t('changes.meta', { branch: status?.branch ?? workspace.branch, worker })),
@@ -274,7 +274,7 @@ export class ChangesApp {
     ));
   }
 
-  private fileElement(workspace: MountedWorkspace, file: ChangedFile): HTMLElement {
+  private fileElement(workspace: HeldWorktree, file: ChangedFile): HTMLElement {
     const t = this.t;
     const diff = h('pre', { class: 'diff', tabindex: '0', role: 'region', 'aria-label': t('changes.diff_of', { path: file.path }), 'aria-busy': 'true', ...said(t('changes.diff_of', { path: file.path }), t('info.diff')) }, t('changes.loading'));
     const discard = h('button', { type: 'button', 'data-variant': 'ghost', 'data-size': 'small', 'data-tone': 'danger', ...said(t('changes.discard'), t('info.discard')) }, t('changes.discard'));
@@ -293,7 +293,7 @@ export class ChangesApp {
       ),
     );
     const load = async () => {
-      const answer = await this.call<{ diff: string; truncated: boolean; binary?: boolean }>('workspace-diff', { workspaceId: workspace.workspaceId, path: file.path });
+      const answer = await this.call<{ diff: string; truncated: boolean; binary?: boolean }>('workspace-diff', { sessionId: workspace.sessionId, path: file.path });
       diff.removeAttribute('aria-busy');
       if (!answer.ok) {
         diff.textContent = answer.message;
@@ -316,7 +316,7 @@ export class ChangesApp {
     return element;
   }
 
-  private async commit(workspace: MountedWorkspace): Promise<void> {
+  private async commit(workspace: HeldWorktree): Promise<void> {
     if (this.message.value.trim() === '') {
       this.problem = this.t('changes.message_required');
       this.notice = '';
@@ -324,13 +324,13 @@ export class ChangesApp {
       this.message.focus();
       return;
     }
-    const committing: Committing = { workspaceId: workspace.workspaceId, sawCommitting: false, subscription: null, step: '' };
+    const committing: Committing = { sessionId: workspace.sessionId, sawCommitting: false, subscription: null, step: '' };
     this.committing = committing;
     this.problem = '';
     this.notice = '';
     this.draw();
     const subscribed = await this.context.methods.subscribe<CommitMessage>(this.context.applicationId, 'commit-workspace',
-      { workspaceId: workspace.workspaceId, message: this.message.value },
+      { sessionId: workspace.sessionId, message: this.message.value },
       (message) => {
         if (message.state === 'step') this.showStep(committing, message.step);
         else if (message.state !== 'started') this.finishCommit(message);
@@ -366,7 +366,7 @@ export class ChangesApp {
     void this.reload();
   }
 
-  private async discard(workspace: MountedWorkspace, file: ChangedFile): Promise<void> {
+  private async discard(workspace: HeldWorktree, file: ChangedFile): Promise<void> {
     const confirmed = await this.context.modals.confirm({
       title: this.t('changes.discard_title'),
       message: this.t(file.kind === 'untracked' ? 'changes.discard_untracked' : 'changes.discard_message', { path: file.path }),
@@ -374,7 +374,7 @@ export class ChangesApp {
       danger: true,
     });
     if (!confirmed.ok || confirmed.value !== true) return;
-    const answer = await this.call<{ discarded: number }>('discard-changes', { workspaceId: workspace.workspaceId, paths: [file.path] });
+    const answer = await this.call<{ discarded: number }>('discard-changes', { sessionId: workspace.sessionId, paths: [file.path] });
     this.problem = answer.ok ? '' : answer.message;
     this.notice = answer.ok ? this.t('changes.discarded', { path: file.path }) : '';
     this.openDiffs.delete(file.path);

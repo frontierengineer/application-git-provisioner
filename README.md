@@ -1,65 +1,71 @@
 # Git worktrees
 
-A Frontier Workspace Provisioner that gives each workspace its own git worktree
-and branch beside a repository on a worker. It is one of Frontier's Initial
-Applications, written against Frontier's Application Interface
-(`interfaces/application.d.ts`) like any other Application.
+A Frontier Workspace Provisioner for git workspaces: a git Workspace is a
+repository on a worker, and each of its slots is a worktree of it. It is one of
+Frontier's Initial Applications, written against Frontier's Application
+Interface (`interfaces/application.d.ts`) like any other Application.
 
 Its id is `github.com/frontierengineer/application-git-worktrees`, the repository it
 is published from.
 
 ## What it does
 
-A person sets the provisioner up once for each repository on each worker, with
-a number of slots. Each slot is a git worktree in a pool beside the repository.
+A person sets a git workspace up on a worker by naming a repository there and a
+number of slots, eight by default. Frontier chooses which free slot a session
+takes; the provisioner only makes the slots and sets a session's work up in one.
 
-- **Mount** gives the workspace the branch named from its name, `frontier/<name>`
-  by default. A new name starts from the base it is given, else the configured
-  base, else the remote's default branch, else the checkout's current commit. An
-  existing name carries on from where its branch is, whatever base is given. A
-  free worktree is reused before a new one is made.
-- **Unmount** keeps everything uncommitted, untracked files included, as a
-  commit under `refs/frontier/wip/<branch>`. It then cleans and detaches the
-  worktree and returns it to the pool. The next mount of the name puts that work
-  back as uncommitted changes. If saving fails, the workspace stays mounted.
-- **Remove** deletes the workspace's branch and its saved work, also when its
-  worktree's directory is gone.
-- **Check slot** says a worktree is gone only when the repository is readable
-  and the worktree is not. When it cannot tell, it answers a failure.
-- **Provision** fills the pool up to its slot count with free, detached worktrees.
-- **List slots** and **measure** report each worktree's branch, commit, size and
-  last change, within a call's wait: what cannot be read in 10 seconds is
-  reported as unknown.
-- **Teardown** removes every free worktree. It never touches the repository
-  itself or any branch.
+- **Provision** makes every worktree as the workspace is set up and as its
+  number of slots is raised, in a pool beside the repository, each detached at
+  the base. It never clones: where the directory holds no repository, it makes
+  one there, its first commit a README saying why and that the person should
+  remove it and clone the repository they wanted in its place. A worktree
+  already where a slot goes is taken as that slot, and none is ever removed.
+  When git fails after some new worktrees are made, those that stand are
+  answered with the failure as the workspace's problem; when none was made,
+  it is a failure.
+- **Take** checks out the session's own branch in the worktree,
+  `<branch prefix><work name>`, `frontier/<work name>` by default, made from the
+  base when it is new. When the branch's tip is a commit Frontier made of
+  uncommitted work, marked with a `Frontier-Work-In-Progress` trailer, it is
+  undone with a mixed reset, so that work is back as uncommitted changes.
+- **Release** keeps everything uncommitted, untracked files included, as such a
+  marked commit on the session's branch, then detaches the worktree so the
+  branch is free for the next session that takes it. If keeping fails, the
+  session keeps the worktree.
+- **Teardown** removes the free worktrees it is given, when the number of slots
+  is lowered or the workspace is removed. A worktree with uncommitted changes
+  fails it, naming the worktree, and nothing is removed. When git fails after
+  some are removed, those still standing are answered with why. It never
+  touches the repository itself or any branch.
+- **Measure** reports a worktree's size on disk and its last change, within a
+  call's wait: what cannot be read in 10 seconds is reported as unknown.
 
-Every git run has a deadline, so a git that hangs never holds the repository:
-an hour for a clone, 10 minutes for anything else.
-
-Nothing is ever thrown away silently. Uncommitted work found in a free worktree
-is kept under `refs/frontier/wip/<branch>`, or `refs/frontier/leftover/` when it
-was on no branch, before the worktree is reused. Git locks left behind by a
-killed git process are cleared once they are two minutes old.
+Every git run has a deadline of 10 minutes, so a git that hangs never holds the
+repository. Uncommitted work found in a worktree as it is taken, left by a
+session that never released it, is kept as a marked commit on its branch, or on
+a branch of its own when it was on none. Git locks left behind by a killed git
+process are cleared once they are two minutes old.
 
 ## Reviewing changes
 
 The Application also contributes **Changes**, two panels a person places in a
-deck that list every workspace mounted in a git worktree, with what changed in each. For the
-chosen workspace it shows the branch and where it tracks, each changed file
+deck that list every git worktree a session works in, with what changed in each.
+For the chosen one it shows the branch and where it tracks, each changed file
 with its diff, and the latest commits. A person commits every change with a
 message, or discards one file's changes after confirming, since that cannot be
-undone. Each mount is recorded in the Application's store under `mounted/`, and
-removed on unmount, so the views and methods know where each workspace is.
+undone. Each worktree a session takes is recorded in the Application's store
+under `held/`, by the session's id, and removed as the session releases it, so
+the views and methods know where each one is.
 Changes is plain HTML and `frontier-*` elements, drawn by Frontier's Design
 System in the person's own appearance. The wide panel needs a pointer and at
-least 640 by 360 pixels, and shows the list beside the chosen workspace; the
+least 640 by 360 pixels, and shows the list beside the chosen worktree; the
 one-at-a-time panel fits 320 by 320 and works by touch, showing the list, then
-one workspace. The **Review changes** action opens Changes in a target of the
+one worktree. The **Review changes** action opens Changes in a target of the
 deck shown, the area a person marks for what opens, or brings it forward where
 it is already open there; a deck with no target says so.
 
 The work is done by host methods that agents and other Applications call too,
-running git on the workspace's worker through the context. A read is cut at 20
+running git in the session's worktree on its worker through the context. A read is cut at 20
 seconds, inside the 30 seconds a call waits: the git is killed, and the answer
 says what did not finish and whether trying again can help. A commit runs the repository's
 hooks, which can take longer, so `commit-workspace` is a publication: it says
@@ -69,8 +75,8 @@ leaves; `workspace-status` reports how the last one ended.
 
 | Method | What it does |
 | --- | --- |
-| `list-workspaces` | Every workspace mounted in a git worktree. |
-| `workspace-status` | A workspace's branch, upstream, and every changed file with its kind. |
+| `list-workspaces` | Every git worktree a session works in. |
+| `workspace-status` | A session's worktree: its branch, upstream, and every changed file with its kind. Each method but the list names the session by `sessionId`. |
 | `workspace-diff` | One file's changes against its last commit, untracked files included. |
 | `workspace-log` | The branch's latest commits. |
 | `commit-workspace` | A subscription: commits every change, or the given files, with a message, publishing `started`, each `step`, then `committed` or `failed`. |
@@ -80,10 +86,9 @@ leaves; `workspace-status` reports how the last one ended.
 
 | Field | Meaning |
 | --- | --- |
-| Repository | The git checkout on the worker, absolute or starting with `~/`. Required. |
-| Clone from | A URL cloned into the repository path when nothing is there yet. |
-| Base | The branch or commit new workspaces start from. |
-| Branch prefix | Put before each workspace's name to make its branch. Default `frontier/`. |
+| Repository | The git repository on the worker, absolute or starting with `~/`. Required. Made there when none is; never cloned. |
+| Base | The branch or commit each session's new branch starts from. Default the repository's current commit. |
+| Branch prefix | Put before the name of each session's work to make its branch. Default `frontier/`. |
 | Worktree directory | Where the worktrees live. Default `.frontier-worktrees/<repository name>` beside the repository. |
 
 ## Layout

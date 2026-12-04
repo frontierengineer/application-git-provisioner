@@ -60,11 +60,11 @@ async function open(mode: 'dark' | 'light', viewport: { width: number; height: n
 const skip = available ? false : 'Playwright or esbuild is not in the Frontier checkout';
 
 for (const mode of ['dark', 'light'] as const) {
-  test(`Changes lists the mounted git workspaces, shows a file's diff, discards after confirming, and commits (${mode})`, { skip }, async () => {
+  test(`Changes lists the git worktrees sessions work in, shows a file's diff, discards after confirming, and commits (${mode})`, { skip }, async () => {
     const page = await open(mode, { width: 1280, height: 860 }, 'window.mountView()');
     await page.getByRole('heading', { name: 'fix-login' }).waitFor();
     assert.deepEqual(await page.evaluate<string[]>("[...document.querySelectorAll('frontier-tree li .count')].map((element) => element.textContent)"), ['2 changes', '0 changes']);
-    assert.equal(await page.evaluate<string>("document.querySelector('frontier-tree').getAttribute('selected')"), 'ws-1');
+    assert.equal(await page.evaluate<string>("document.querySelector('frontier-tree').getAttribute('selected')"), 'session-1');
     assert.equal(await page.getByText('Changed files (2)').count(), 1);
     assert.deepEqual(await undescribed(page), [], 'a workspace shown: every control says what it does');
     await page.locator('summary', { hasText: 'login.ts' }).first().click();
@@ -98,10 +98,10 @@ for (const mode of ['dark', 'light'] as const) {
     assert.deepEqual(await undescribed(page), [], 'every change committed: every control says what it does');
     assert.equal(await page.getByRole('button', { name: 'Commit 0 changes' }).isDisabled(), true);
     const commit = (await page.evaluate<{ method: string; input: Record<string, unknown> }[]>('window.calls')).filter((call) => call.method === 'commit-workspace').pop();
-    assert.deepEqual(commit?.input, { workspaceId: 'ws-1', message: 'Add the login test' });
+    assert.deepEqual(commit?.input, { sessionId: 'session-1', message: 'Add the login test' });
   });
 
-  test(`Changes one at a time lists the workspaces, then shows one with a way back (${mode})`, { skip }, async () => {
+  test(`Changes one at a time lists the worktrees, then shows one with a way back (${mode})`, { skip }, async () => {
     const page = await open(mode, { width: 390, height: 844 }, 'window.mountPanel()');
     await page.locator('frontier-tree li').first().waitFor();
     if (shots) await page.screenshot({ path: join(shots, `changes-compact-list-${mode}.png`) });

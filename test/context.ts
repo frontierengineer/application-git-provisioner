@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import type { WorkspaceProvisionerContext, WorkspaceProvisionerInstance } from '../../application';
+import type { ProvisionedWorkspace, WorkspaceProvisionerContext } from '../../application';
 
 const translations = JSON.parse(readFileSync(new URL('../translations.json', import.meta.url), 'utf8')) as Record<string, Record<string, string>>;
 
@@ -58,6 +58,6 @@ export function makeRepository(base: string, name = 'project'): string {
   return repository;
 }
 
-export function instance(configuration: Record<string, string>): WorkspaceProvisionerInstance {
-  return { id: 'instance-1', configuration };
+export function workspace(configuration: Record<string, string>): ProvisionedWorkspace {
+  return { id: 'workspace-1', configuration };
 }

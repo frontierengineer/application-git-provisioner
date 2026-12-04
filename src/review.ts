@@ -1,5 +1,5 @@
 import type { BaseApplicationContext, Failure, SpawnedProcess, SubscriptionContext, Unavailable } from '../../application';
-import { type CommitOutcome, type MountedWorkspace, commitKey, mountedKey } from './records.ts';
+import { type CommitOutcome, type HeldWorktree, commitKey, heldKey } from './records.ts';
 import { failure, text } from './text.ts';
 
 type Answer<T> = T | Failure | Unavailable;
@@ -9,7 +9,7 @@ export type FileKind = 'modified' | 'added' | 'deleted' | 'renamed' | 'copied' |
 export type ChangedFile = { path: string; originalPath: string | null; kind: FileKind; staged: boolean };
 
 export type WorkspaceStatus = {
-  workspace: MountedWorkspace;
+  workspace: HeldWorktree;
   branch: string | null;
   upstream: string | null;
   ahead: number;
@@ -43,11 +43,11 @@ function firstLine(output: string): string {
   return (output.split('\n').map((line) => line.trim()).find((line) => line.length > 0) ?? '').replace(/^(fatal|error):\s*/i, '');
 }
 
-async function workspaceOf(context: BaseApplicationContext, workspaceId: unknown): Promise<Answer<MountedWorkspace>> {
-  if (typeof workspaceId !== 'string' || workspaceId === '') return failure(t(context, 'review.workspace_required'), false, 'workspaceId');
-  const record = await context.store.getJson<MountedWorkspace>(mountedKey(workspaceId));
+async function workspaceOf(context: BaseApplicationContext, sessionId: unknown): Promise<Answer<HeldWorktree>> {
+  if (typeof sessionId !== 'string' || sessionId === '') return failure(t(context, 'review.session_required'), false, 'sessionId');
+  const record = await context.store.getJson<HeldWorktree>(heldKey(sessionId));
   if (!record.ok) return record;
-  if (record.value === null) return failure(t(context, 'review.not_mounted'), false, 'workspaceId');
+  if (record.value === null) return failure(t(context, 'review.not_held'), false, 'sessionId');
   return record.value;
 }
 
@@ -58,7 +58,7 @@ function refused(context: BaseApplicationContext, stdout: string, stderr: string
 }
 
 // A quick git command, run to completion on the workspace's worker.
-async function git(context: BaseApplicationContext, workspace: MountedWorkspace, args: string[], okCodes: readonly number[] = [0]): Promise<Answer<string>> {
+async function git(context: BaseApplicationContext, workspace: HeldWorktree, args: string[], okCodes: readonly number[] = [0]): Promise<Answer<string>> {
   const ran = await context.workers.execute(workspace.workerId, { command: 'git', args, cwd: workspace.slotDirectory, environment: quiet, timeoutMilliseconds: readTimeoutMilliseconds });
   // A git that hangs is killed at the deadline, and said so before the call's
   // own wait runs out.
@@ -115,7 +115,7 @@ async function drainLines(stream: AsyncIterable<Uint8Array>, kept: string[], onH
 // repository's hooks: spawned on the worker and followed to its exit, reached
 // again when the connection to it drops. Each hook git starts is told to
 // `onHook` as it starts, read from git's trace2 events on standard error.
-async function gitLong(context: BaseApplicationContext, workspace: MountedWorkspace, args: string[], onHook: (hook: string) => Promise<void> = async () => undefined): Promise<Answer<string>> {
+async function gitLong(context: BaseApplicationContext, workspace: HeldWorktree, args: string[], onHook: (hook: string) => Promise<void> = async () => undefined): Promise<Answer<string>> {
   const environment = { ...quiet, GIT_TRACE2_EVENT: '2', GIT_TRACE2_EVENT_NESTING: '1' };
   const spawned = await context.workers.spawn(workspace.workerId, { command: 'git', args, cwd: workspace.slotDirectory, environment, timeoutMilliseconds: commitTimeoutMilliseconds });
   if (!spawned.ok) return spawned;
@@ -173,30 +173,30 @@ export function parseStatus(output: string): Pick<WorkspaceStatus, 'branch' | 'u
   return { branch, upstream, ahead, behind, files };
 }
 
-export async function listWorkspaces(context: BaseApplicationContext): Promise<Answer<{ workspaces: MountedWorkspace[] }>> {
-  const keys = await context.store.list('mounted/');
+export async function listWorkspaces(context: BaseApplicationContext): Promise<Answer<{ workspaces: HeldWorktree[] }>> {
+  const keys = await context.store.list('held/');
   if (!keys.ok) return keys;
-  const workspaces: MountedWorkspace[] = [];
+  const workspaces: HeldWorktree[] = [];
   for (const key of keys.value) {
-    const record = await context.store.getJson<MountedWorkspace>(key);
+    const record = await context.store.getJson<HeldWorktree>(key);
     if (!record.ok) return record;
     if (record.value) workspaces.push(record.value);
   }
-  workspaces.sort((a, b) => b.mountedAt - a.mountedAt);
+  workspaces.sort((a, b) => b.takenAt - a.takenAt);
   return { workspaces };
 }
 
 export async function workspaceStatus(context: BaseApplicationContext, input: Record<string, unknown>): Promise<Answer<WorkspaceStatus>> {
-  const workspace = await workspaceOf(context, input.workspaceId);
+  const workspace = await workspaceOf(context, input.sessionId);
   if ('ok' in workspace) return workspace;
   const status = await git(context, workspace, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--branch']);
   if (typeof status !== 'string') return status;
-  const lastCommit = await context.store.getJson<CommitOutcome>(commitKey(workspace.workspaceId));
+  const lastCommit = await context.store.getJson<CommitOutcome>(commitKey(workspace.sessionId));
   return { workspace, ...parseStatus(status), lastCommit: lastCommit.ok ? lastCommit.value : null };
 }
 
 export async function workspaceDiff(context: BaseApplicationContext, input: Record<string, unknown>): Promise<Answer<{ diff: string; truncated: boolean; binary: boolean }>> {
-  const workspace = await workspaceOf(context, input.workspaceId);
+  const workspace = await workspaceOf(context, input.sessionId);
   if ('ok' in workspace) return workspace;
   if (typeof input.path !== 'string' || input.path === '') return failure(t(context, 'review.path_required'), false, 'path');
   const path = input.path;
@@ -211,7 +211,7 @@ export async function workspaceDiff(context: BaseApplicationContext, input: Reco
 }
 
 export async function workspaceLog(context: BaseApplicationContext, input: Record<string, unknown>): Promise<Answer<{ commits: Commit[] }>> {
-  const workspace = await workspaceOf(context, input.workspaceId);
+  const workspace = await workspaceOf(context, input.sessionId);
   if ('ok' in workspace) return workspace;
   const limit = typeof input.limit === 'number' && input.limit > 0 ? Math.min(200, Math.floor(input.limit)) : 30;
   const log = await git(context, workspace, ['log', `-n${limit}`, '--format=%H%x1f%h%x1f%an%x1f%at%x1f%s%x1e']);
@@ -229,7 +229,7 @@ function paths(input: Record<string, unknown>): string[] | null {
   return input.paths as string[];
 }
 
-async function commit(context: BaseApplicationContext, workspace: MountedWorkspace, message: string, chosen: string[], step: (text: string) => Promise<void>): Promise<Answer<{ commit: string; files: number }>> {
+async function commit(context: BaseApplicationContext, workspace: HeldWorktree, message: string, chosen: string[], step: (text: string) => Promise<void>): Promise<Answer<{ commit: string; files: number }>> {
   await step(t(context, 'review.step_adding'));
   const added = await gitLong(context, workspace, ['add', '-A', '--', ...(chosen.length > 0 ? chosen : ['.'])]);
   if (typeof added !== 'string') return added;
@@ -254,9 +254,9 @@ export async function commitWorkspace(context: SubscriptionContext<CommitMessage
   if (message === '') return failure(t(context, 'review.message_required'), false, 'message');
   const chosen = paths(input);
   if (chosen === null) return failure(t(context, 'review.paths_shape'), false, 'paths');
-  const workspace = await workspaceOf(context, input.workspaceId);
+  const workspace = await workspaceOf(context, input.sessionId);
   if ('ok' in workspace) return workspace;
-  const key = commitKey(workspace.workspaceId);
+  const key = commitKey(workspace.sessionId);
   const kept = await context.store.putJson({ key, value: { state: 'committing', at: Date.now() } satisfies CommitOutcome });
   if (!kept.ok) return kept;
   void (async () => {
@@ -266,7 +266,7 @@ export async function commitWorkspace(context: SubscriptionContext<CommitMessage
     });
     const ended: CommitMessage = 'ok' in outcome ? { state: 'failed', message: outcome.message } : { state: 'committed', ...outcome };
     const recorded = await context.store.putJson({ key, value: { ...ended, at: Date.now() } satisfies CommitOutcome });
-    if (!recorded.ok) void context.logger.warn('The outcome of a commit was not kept', { workspaceId: workspace.workspaceId, reason: recorded.message });
+    if (!recorded.ok) void context.logger.warn('The outcome of a commit was not kept', { sessionId: workspace.sessionId, reason: recorded.message });
     await context.subscription.publish(ended);
     context.subscription.end();
   })();

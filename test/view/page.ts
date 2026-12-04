@@ -4,8 +4,8 @@ import translations from '../../translations.json';
 
 const ok = <T>(value: T) => ({ ok: true as const, value });
 const workspaces = [
-  { workspaceId: 'ws-1', name: 'fix-login', branch: 'frontier/fix-login', workerId: 'w1', slotDirectory: '/home/me/.frontier-worktrees/app/slot-1', repository: '/home/me/app', workspaceProvisionerId: 'p', mountedAt: 2 },
-  { workspaceId: 'ws-2', name: 'docs', branch: 'frontier/docs', workerId: 'w1', slotDirectory: '/home/me/.frontier-worktrees/app/slot-2', repository: '/home/me/app', workspaceProvisionerId: 'p', mountedAt: 1 },
+  { sessionId: 'session-1', workName: 'fix-login', branch: 'frontier/fix-login', workerId: 'w1', slotDirectory: '/home/me/.frontier-worktrees/app/slot-1', repository: '/home/me/app', workspaceId: 'workspace-1', takenAt: 2 },
+  { sessionId: 'session-2', workName: 'docs', branch: 'frontier/docs', workerId: 'w1', slotDirectory: '/home/me/.frontier-worktrees/app/slot-2', repository: '/home/me/app', workspaceId: 'workspace-1', takenAt: 1 },
 ];
 let files = [
   { path: 'src/login.ts', originalPath: null, kind: 'modified', staged: false },
@@ -32,7 +32,7 @@ const context = {
       calls.push({ method, input });
       switch (method) {
         case 'list-workspaces': return ok({ workspaces });
-        case 'workspace-status': return ok({ workspace: workspaces.find((entry) => entry.workspaceId === input.workspaceId), branch: input.workspaceId === 'ws-1' ? 'frontier/fix-login' : 'frontier/docs', upstream: input.workspaceId === 'ws-1' ? 'origin/frontier/fix-login' : null, ahead: 1, behind: 0, files: input.workspaceId === 'ws-1' ? files : [], lastCommit: null });
+        case 'workspace-status': return ok({ workspace: workspaces.find((entry) => entry.sessionId === input.sessionId), branch: input.sessionId === 'session-1' ? 'frontier/fix-login' : 'frontier/docs', upstream: input.sessionId === 'session-1' ? 'origin/frontier/fix-login' : null, ahead: 1, behind: 0, files: input.sessionId === 'session-1' ? files : [], lastCommit: null });
         case 'workspace-log': return ok({ commits });
         case 'workspace-diff': return ok({ diff: 'diff --git a/src/login.ts b/src/login.ts\n--- a/src/login.ts\n+++ b/src/login.ts\n@@ -1,2 +1,3 @@\n await page.click(login);\n+await page.waitForURL("/home");\n expect(user).toBe(1);\n', truncated: false });
         case 'discard-changes': {
