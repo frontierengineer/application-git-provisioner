@@ -177,7 +177,7 @@ test('with no git on the worker, provision and take say so, before anything else
   try {
     const expected = {
       ok: false,
-      message: 'git is not installed on this worker, or not on the PATH its Worker runs with. Git worktrees runs git for every workspace: install git there, then try again.',
+      message: 'git is not installed on this worker, or not on the PATH its Worker runs with. Git provisioner runs git for every workspace: install git there, then try again.',
       retriable: false,
     };
     assert.deepEqual(await impl.provision({ workspace: workspace({ repository }), slotCount: 1, slots: [] }), expected);

@@ -19,7 +19,7 @@ let held: (() => void) | null = null;
 let holding = false;
 
 const context = {
-  applicationId: 'github.com/frontierengineer/application-git-worktrees',
+  applicationId: 'github.com/frontierengineer/application-git-provisioner',
   translate: (token: string) => (translations.en as Record<string, string>)[token] ?? token,
   currentSurface: { id: 's', title: () => 'Laptop', type: 'workstation', language: () => 'en-US', display: () => null },
   surfacePreferences: { get: (_key: string, fallback?: unknown) => fallback ?? null, set: () => undefined, delete: () => undefined },

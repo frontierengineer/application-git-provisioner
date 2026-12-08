@@ -1,6 +1,6 @@
 {
-  "id": "github.com/frontierengineer/application-git-worktrees",
-  "title": "Git worktrees",
+  "id": "github.com/frontierengineer/application-git-provisioner",
+  "title": "Git provisioner",
   "color": "#e8590c",
   "description": "Makes each git workspace's slots worktrees of its repository on a worker, gives each session a branch of its own, keeps its uncommitted work when it releases its worktree, and shows what changed in each worktree to review, commit or discard.",
   "worker": {

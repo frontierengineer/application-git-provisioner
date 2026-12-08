@@ -9,7 +9,7 @@ const translations = JSON.parse(readFileSync(new URL('../translations.json', imp
 export interface LogLine { level: string; message: string; fields?: Record<string, unknown> }
 
 export function fakeContext(): { context: WorkspaceProvisionerContext; logs: LogLine[]; base: string } {
-  const base = mkdtempSync(join(tmpdir(), 'git-worktrees-test-'));
+  const base = mkdtempSync(join(tmpdir(), 'git-provisioner-test-'));
   const logs: LogLine[] = [];
   const log = (level: string) => async (message: string, fields?: Record<string, unknown>) => {
     logs.push(fields === undefined ? { level, message } : { level, message, fields });
@@ -18,7 +18,7 @@ export function fakeContext(): { context: WorkspaceProvisionerContext; logs: Log
   mkdirSync(join(base, 'scratch'));
   const store = new Map<string, unknown>();
   const context = {
-    applicationId: 'github.com/frontierengineer/application-git-worktrees',
+    applicationId: 'github.com/frontierengineer/application-git-provisioner',
     currentWorker: { id: 'worker-1', title: () => 'Laptop', isConnected: () => true },
     store: {
       putJson: async (options: { key: string; value: unknown }) => {

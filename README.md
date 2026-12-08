@@ -1,11 +1,11 @@
-# Git worktrees
+# Git provisioner
 
 A Frontier Workspace Provisioner for git workspaces: a git Workspace is a
 repository on a worker, and each of its slots is a worktree of it. It is one of
 Frontier's Initial Applications, written against Frontier's Application
 Interface (`interfaces/application.d.ts`) like any other Application.
 
-Its id is `github.com/frontierengineer/application-git-worktrees`, the repository it
+Its id is `github.com/frontierengineer/application-git-provisioner`, the repository it
 is published from.
 
 ## What it does
@@ -125,7 +125,7 @@ System the checkout provides, in the dark and the light scheme; with
 `VIEW_SHOTS=<directory>` it keeps a screenshot of each.
 
 To try it in Frontier itself, put this repository in the `applications`
-directory beside a Frontier checkout, as `git-worktrees`; a Source Build of that
+directory beside a Frontier checkout, as `git-provisioner`; a Source Build of that
 checkout carries every Application there as an Initial Application, so a new
 installation starts with it. From the checkout, `bash modcon/scripts/tool.sh ui
 --remake --applications <that directory>` makes the Electron app with them and

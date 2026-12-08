@@ -49,7 +49,7 @@
     "error.bad_branch": "{branch} cannot be a git branch name. Name the work with letters, digits, dashes and slashes.",
     "error.branch_elsewhere": "The branch {branch} is checked out at {path}. Switch that checkout to another branch, then try again.",
     "error.empty_repository": "{repository} has no commits yet. Commit something to it, then try again.",
-    "error.git_missing": "git is not installed on this worker, or not on the PATH its Worker runs with. Git worktrees runs git for every workspace: install git there, then try again.",
+    "error.git_missing": "git is not installed on this worker, or not on the PATH its Worker runs with. Git provisioner runs git for every workspace: install git there, then try again.",
     "error.pool_overlap": "The worktree directory {root} overlaps the repository {repository}. Set a worktree directory outside the repository.",
     "error.provision_failed": "Adding worktrees for {repository} did not finish: {reason}.",
     "error.release_failed": "Keeping the uncommitted work in {path} did not finish: {reason}. The session keeps the worktree. Try again.",

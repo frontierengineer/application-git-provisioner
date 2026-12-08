@@ -1,11 +1,11 @@
 {
-  "name": "application-git-worktrees",
+  "name": "application-git-provisioner",
   "private": true,
   "type": "module",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/frontierengineer/application-git-worktrees.git"
+    "url": "git+https://github.com/frontierengineer/application-git-provisioner.git"
   },
   "scripts": {
     "check": "node scripts/check.mjs",
