@@ -135,3 +135,19 @@ for (const mode of ['dark', 'light'] as const) {
     await page.locator('frontier-tree li').first().waitFor();
   });
 }
+
+test('on a Frontier older than toasts a discard and a commit finish all the same, whether or not they succeed', { skip }, async () => {
+  const page = await open('light', { width: 1280, height: 860 }, 'window.withoutToasts(); window.mountView()');
+  await page.locator('summary', { hasText: 'login.ts' }).first().click();
+  await page.getByRole('button', { name: 'Discard changes' }).first().click();
+  await page.getByText('Changed files (1)').waitFor();
+
+  await page.getByLabel('Commit message').fill('fail');
+  await page.getByRole('button', { name: 'Commit 1 change' }).click();
+  // The button takes no press while a commit runs, so a second press that commits shows the failed one ended.
+  await page.getByLabel('Commit message').fill('Add the login test');
+  await page.getByRole('button', { name: 'Commit 1 change' }).click();
+  await page.getByText('Every change is committed.').waitFor();
+  assert.equal(await page.getByText('Committing', { exact: false }).count(), 0, 'no commit is left running');
+  assert.equal(await page.evaluate<number>('window.toasts.length'), 0);
+});

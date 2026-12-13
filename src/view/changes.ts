@@ -357,11 +357,12 @@ export class ChangesApp {
       this.message.value = '';
       const hash = outcome.commit.slice(0, 7);
       const said = outcome.files === 1 ? this.t('changes.committed_one', { name, hash }) : this.t('changes.committed', { name, hash, count: outcome.files });
-      void this.context.toasts.show({ text: said, tone: 'success', priority: 'low' });
+      // An older Frontier gives no toasts, and the act finishes there all the same.
+      void this.context.toasts?.show({ text: said, tone: 'success', priority: 'low' });
       this.openDiffs.clear();
     } else {
       // A commit waits on the repository's hooks, so the person may have looked away: why it failed stays.
-      void this.context.toasts.show(failedToast(this.t, this.t('changes.commit_failed', { name }), { ok: false, retriable: false, message: outcome.message }));
+      void this.context.toasts?.show(failedToast(this.t, this.t('changes.commit_failed', { name }), { ok: false, retriable: false, message: outcome.message }));
     }
     this.draw();
     void this.reload();
@@ -376,7 +377,7 @@ export class ChangesApp {
     });
     if (!confirmed.ok || confirmed.value !== true) return;
     const answer = await this.call<{ discarded: number }>('discard-changes', { sessionId: workspace.sessionId, paths: [file.path] });
-    void this.context.toasts.show(answer.ok
+    void this.context.toasts?.show(answer.ok
       ? { text: this.t('changes.discarded', { path: file.path }), tone: 'success', priority: 'low' }
       : failedToast(this.t, this.t('changes.discard_failed', { path: file.path }), answer));
     this.openDiffs.delete(file.path);

@@ -73,6 +73,8 @@ const context = {
 Object.assign(window, {
   calls,
   toasts,
+  // As a Frontier older than toasts gives the context.
+  withoutToasts: () => Reflect.deleteProperty(context, 'toasts'),
   setDiscarding: (answer: Failure | Unavailable | null) => (discarding = answer),
   mountView: () => registration.panels.changes.mount(context),
   mountPanel: () => registration.panels['changes-compact'].mount(context),
