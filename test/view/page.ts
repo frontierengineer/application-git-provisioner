@@ -1,4 +1,4 @@
-import type { PanelContext } from '../../../application';
+import type { Failure, PanelContext, ToastInput, Unavailable } from '../../../application';
 import { registration } from '../../surface.ts';
 import translations from '../../translations.json';
 
@@ -12,6 +12,9 @@ let files = [
   { path: 'test/login.test.ts', originalPath: null, kind: 'untracked', staged: false },
 ];
 const calls: { method: string; input: Record<string, unknown> }[] = [];
+const toasts: ToastInput[] = [];
+// What discarding answers in place of discarding; null discards.
+let discarding: Failure | Unavailable | null = null;
 const commits = [{ hash: 'a'.repeat(40), shortHash: 'aaaaaaa', author: 'Claude', at: Date.parse('2026-11-17T10:00:00Z'), subject: 'Wait for the redirect before checking the user' }];
 let confirmAnswer = true;
 // A commit held under way until released, to see the view while it commits.
@@ -26,6 +29,7 @@ const context = {
   store: { watch: () => ({ unsubscribe() {} }) },
   workers: { list: async () => ok([{ id: 'w1', title: () => 'Laptop', isConnected: () => true }]) },
   lifecycle: { onFocus: () => ({ unsubscribe() {} }), onBlur: () => ({ unsubscribe() {} }), isFocused: () => false, onUnmount: () => ({ unsubscribe() {} }) },
+  toasts: { show: async (toast: ToastInput) => { toasts.push(toast); return ok(undefined); } },
   modals: { confirm: async () => ok(confirmAnswer) },
   methods: {
     call: async (_application: string, method: string, input: Record<string, unknown>) => {
@@ -36,6 +40,7 @@ const context = {
         case 'workspace-log': return ok({ commits });
         case 'workspace-diff': return ok({ diff: 'diff --git a/src/login.ts b/src/login.ts\n--- a/src/login.ts\n+++ b/src/login.ts\n@@ -1,2 +1,3 @@\n await page.click(login);\n+await page.waitForURL("/home");\n expect(user).toBe(1);\n', truncated: false });
         case 'discard-changes': {
+          if (discarding !== null) return discarding;
           files = files.filter((file) => !(input.paths as string[]).includes(file.path));
           return ok({ discarded: 1 });
         }
@@ -50,7 +55,7 @@ const context = {
         handler({ state: 'step', step: 'Committing the changes' });
         const finish = () => {
           if (input.message === 'fail') {
-            handler({ state: 'failed', message: 'Git refused: the pre-commit hook failed.' });
+            handler({ state: 'failed', message: 'Git refused: the pre-commit hook failed. Put that right, then try again.' });
             return;
           }
           const count = files.length;
@@ -67,6 +72,8 @@ const context = {
 
 Object.assign(window, {
   calls,
+  toasts,
+  setDiscarding: (answer: Failure | Unavailable | null) => (discarding = answer),
   mountView: () => registration.panels.changes.mount(context),
   mountPanel: () => registration.panels['changes-compact'].mount(context),
   setConfirm: (value: boolean) => (confirmAnswer = value),

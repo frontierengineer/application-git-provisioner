@@ -1,7 +1,7 @@
 import type { PanelContext, Result, Subscription } from '../../../application';
 import type { CommitOutcome, HeldWorktree } from '../records.ts';
 import type { ChangedFile, Commit, CommitMessage, WorkspaceStatus } from '../review.ts';
-import { text } from '../text.ts';
+import { failedToast, text } from '../text.ts';
 import { fill, h, icon, style } from './dom.ts';
 import { css } from './styles.ts';
 
@@ -39,7 +39,7 @@ function pathElement(path: string): HTMLElement {
 /** Wide shows the list beside the workspace chosen; compact shows one, then the other. */
 export type Layout = 'wide' | 'compact';
 
-type Committing = { sessionId: string; sawCommitting: boolean; subscription: Subscription | null; step: string };
+type Committing = { sessionId: string; workName: string; sawCommitting: boolean; subscription: Subscription | null; step: string };
 
 export class ChangesApp {
   private readonly context: PanelContext;
@@ -49,9 +49,7 @@ export class ChangesApp {
   private workerTitles = new Map<string, string>();
   private selected: string | null;
   private log: Commit[] = [];
-  private problem = '';
   private loadProblem = '';
-  private notice = '';
   private committing: Committing | null = null;
   private drawn = '';
   private loading = false;
@@ -60,7 +58,8 @@ export class ChangesApp {
   private readonly tree: HTMLElement;
   private readonly nav: HTMLElement;
   private readonly detail = h('main', {});
-  private readonly message = h('textarea', { name: 'message', rows: '3' });
+  private readonly message = h('textarea', { name: 'message', rows: '3', 'aria-describedby': 'message-missing' });
+  private readonly messageMissing = h('small', { id: 'message-missing', hidden: true });
   private readonly openDiffs = new Set<string>();
 
   constructor(context: PanelContext, layout: Layout) {
@@ -68,6 +67,7 @@ export class ChangesApp {
     this.layout = layout;
     this.selected = context.surfacePreferences.get<string | null>('selected', null);
     this.message.placeholder = this.t('changes.message_placeholder');
+    this.message.addEventListener('input', () => this.wantMessage(false));
     this.tree = h('frontier-tree', { label: this.t('changes.workspaces') });
     this.tree.addEventListener('frontier-select', (event) => {
       const key = (event as CustomEvent<{ keys: string[] }>).detail.keys[0] ?? null;
@@ -162,11 +162,16 @@ export class ChangesApp {
     else if (last && this.committing.sawCommitting) this.finishCommit(last);
   }
 
+  private wantMessage(wanted: boolean): void {
+    this.messageMissing.textContent = wanted ? this.t('changes.message_required') : '';
+    this.messageMissing.hidden = !wanted;
+    this.message.setAttribute('aria-invalid', String(wanted));
+  }
+
   private select(sessionId: string | null): void {
     this.selected = sessionId;
     this.context.surfacePreferences.set('selected', sessionId);
-    this.notice = '';
-    this.problem = '';
+    this.wantMessage(false);
     this.openDiffs.clear();
     this.message.value = '';
     this.draw(true);
@@ -176,7 +181,7 @@ export class ChangesApp {
   // Redraws only when what is shown changed, so a background refresh keeps
   // open diffs, their scroll and the focus where they are.
   private draw(force = false): void {
-    const shown = JSON.stringify([this.workspaces, [...this.statuses], [...this.workerTitles], this.selected, this.log, this.problem, this.loadProblem, this.notice, this.committing?.step ?? null]);
+    const shown = JSON.stringify([this.workspaces, [...this.statuses], [...this.workerTitles], this.selected, this.log, this.loadProblem, this.committing?.step ?? null]);
     if (!force && shown === this.drawn) return;
     this.drawn = shown;
     const t = this.t;
@@ -229,10 +234,8 @@ export class ChangesApp {
         ),
       ),
       h('frontier-scroll', {}, h('frontier-stack', { class: 'detail', padding: '4', gap: '5' },
-        this.problem ? h('div', { role: 'alert' }, this.problem) : null,
         this.loadProblem ? h('div', { role: 'status', 'data-tone': 'danger' }, this.loadProblem) : null,
         busy ? h('div', { role: 'status', 'data-tone': 'info' }, this.committing?.step ? `${this.committing.step}.` : t('changes.committing')) : null,
-        !busy && this.notice ? h('div', { role: 'status', 'data-tone': 'success' }, this.notice) : null,
         h('dl', {},
           h('dt', {}, t('changes.branch')), h('dd', {}, h('code', {}, status?.branch ?? workspace.branch)),
           h('dt', {}, t('changes.upstream')), h('dd', {}, status?.upstream ? t('changes.tracking', { upstream: status.upstream, ahead: status.ahead, behind: status.behind }) : t('changes.no_upstream')),
@@ -241,7 +244,7 @@ export class ChangesApp {
         status ? h('section', { 'aria-label': t('changes.commit_section') },
           h('frontier-card', {},
             h('frontier-stack', { gap: '3' },
-              h('label', said(t('changes.message'), t('info.message')), t('changes.message'), this.message),
+              h('label', said(t('changes.message'), t('info.message')), t('changes.message'), this.message, this.messageMissing),
               h('frontier-row', { wrap: true },
                 files.length === 0 ? h('small', {}, t('changes.clean')) : null,
                 h('frontier-spacer'),
@@ -318,16 +321,12 @@ export class ChangesApp {
 
   private async commit(workspace: HeldWorktree): Promise<void> {
     if (this.message.value.trim() === '') {
-      this.problem = this.t('changes.message_required');
-      this.notice = '';
-      this.draw();
+      this.wantMessage(true);
       this.message.focus();
       return;
     }
-    const committing: Committing = { sessionId: workspace.sessionId, sawCommitting: false, subscription: null, step: '' };
+    const committing: Committing = { sessionId: workspace.sessionId, workName: workspace.workName, sawCommitting: false, subscription: null, step: '' };
     this.committing = committing;
-    this.problem = '';
-    this.notice = '';
     this.draw();
     const subscribed = await this.context.methods.subscribe<CommitMessage>(this.context.applicationId, 'commit-workspace',
       { sessionId: workspace.sessionId, message: this.message.value },
@@ -351,16 +350,18 @@ export class ChangesApp {
 
   private finishCommit(outcome: Exclude<CommitMessage, { state: 'started' | 'step' }> | Exclude<CommitOutcome, { state: 'committing' }>): void {
     if (!this.committing) return;
-    this.committing.subscription?.unsubscribe();
+    const { subscription, workName: name } = this.committing;
+    subscription?.unsubscribe();
     this.committing = null;
     if (outcome.state === 'committed') {
       this.message.value = '';
-      this.problem = '';
-      this.notice = this.t('changes.committed', { hash: outcome.commit.slice(0, 7), count: outcome.files });
+      const hash = outcome.commit.slice(0, 7);
+      const said = outcome.files === 1 ? this.t('changes.committed_one', { name, hash }) : this.t('changes.committed', { name, hash, count: outcome.files });
+      void this.context.toasts.show({ text: said, tone: 'success', priority: 'low' });
       this.openDiffs.clear();
     } else {
-      this.problem = outcome.message;
-      this.notice = '';
+      // A commit waits on the repository's hooks, so the person may have looked away: why it failed stays.
+      void this.context.toasts.show(failedToast(this.t, this.t('changes.commit_failed', { name }), { ok: false, retriable: false, message: outcome.message }));
     }
     this.draw();
     void this.reload();
@@ -375,8 +376,9 @@ export class ChangesApp {
     });
     if (!confirmed.ok || confirmed.value !== true) return;
     const answer = await this.call<{ discarded: number }>('discard-changes', { sessionId: workspace.sessionId, paths: [file.path] });
-    this.problem = answer.ok ? '' : answer.message;
-    this.notice = answer.ok ? this.t('changes.discarded', { path: file.path }) : '';
+    void this.context.toasts.show(answer.ok
+      ? { text: this.t('changes.discarded', { path: file.path }), tone: 'success', priority: 'low' }
+      : failedToast(this.t, this.t('changes.discard_failed', { path: file.path }), answer));
     this.openDiffs.delete(file.path);
     await this.reload();
   }

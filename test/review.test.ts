@@ -157,7 +157,7 @@ test('a commit a hook refuses is published as failed, in the hook\'s words', asy
     { state: 'step', step: 'Adding the changes' },
     { state: 'step', step: 'Committing the changes' },
     { state: 'step', step: "Running the repository's pre-commit hook" },
-    { state: 'failed', message: 'Git refused: lint failed in a.txt.' },
+    { state: 'failed', message: 'Git refused: lint failed in a.txt. Put that right, then try again.' },
   ]);
 });
 

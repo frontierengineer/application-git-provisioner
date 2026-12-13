@@ -57,6 +57,19 @@ async function open(mode: 'dark' | 'light', viewport: { width: number; height: n
   return page;
 }
 
+interface Toasted { text: string; tone: string; priority?: string }
+// The toast the view asks for next after doing something, the only one of it, with nothing said inline instead.
+async function toastOf(page: Page, act: () => Promise<unknown>): Promise<Toasted> {
+  const before = await page.evaluate<number>('window.toasts.length');
+  await act();
+  for (let attempt = 0; attempt < 100 && (await page.evaluate<number>('window.toasts.length')) === before; attempt += 1) await new Promise((resolve) => setTimeout(resolve, 20));
+  const [toast, ...more] = await page.evaluate<Toasted[]>(`window.toasts.slice(${before})`);
+  assert.ok(toast, 'a toast is asked for');
+  assert.deepEqual(more, [], 'and only one');
+  assert.equal(await page.locator('[role="alert"], [role="status"]').count(), 0, 'nothing is said of it inline');
+  return toast;
+}
+
 const skip = available ? false : 'Playwright or esbuild is not in the Frontier checkout';
 
 for (const mode of ['dark', 'light'] as const) {
@@ -77,24 +90,32 @@ for (const mode of ['dark', 'light'] as const) {
     await page.getByRole('button', { name: 'Discard changes' }).first().click();
     assert.equal((await page.evaluate<{ method: string }[]>('window.calls')).some((call) => call.method === 'discard-changes'), false);
     await page.evaluate('window.setConfirm(true)');
-    await page.getByRole('button', { name: 'Discard changes' }).first().click();
-    await page.getByText('Discarded the changes to src/login.ts.').waitFor();
-    assert.equal(await page.getByText('Changed files (1)').count(), 1);
+    const discard = () => page.getByRole('button', { name: 'Discard changes' }).first().click();
+    await page.evaluate("window.setDiscarding({ ok: false, retriable: true, message: 'the worker did not answer' })");
+    assert.deepEqual(await toastOf(page, discard), { text: 'The changes to src/login.ts were not discarded. The worker did not answer. Try again.', tone: 'danger' }, 'one that can be tried again leaves by itself');
+    await page.evaluate("window.setDiscarding({ ok: false, retriable: false, message: 'Git refused: the index is locked. Put that right, then try again.' })");
+    assert.deepEqual(await toastOf(page, discard), { text: 'The changes to src/login.ts were not discarded. Git refused: the index is locked. Put that right, then try again.', tone: 'danger', priority: 'high' }, 'one where something has to change first stays');
+    await page.evaluate('window.setDiscarding(null)');
+    assert.deepEqual(await toastOf(page, discard), { text: 'Discarded the changes to src/login.ts.', tone: 'success', priority: 'low' });
+    await page.getByText('Changed files (1)').waitFor();
 
+    const missing = page.getByText('Write a commit message to commit.');
+    assert.equal(await missing.count(), 0);
     await page.getByRole('button', { name: 'Commit 1 change' }).click();
-    await page.getByText('Write a commit message to commit.').waitFor();
+    await missing.waitFor();
+    assert.equal(await page.evaluate<string>("document.activeElement.name + ' ' + document.activeElement.getAttribute('aria-invalid') + ' ' + document.activeElement.closest('label').querySelector('small').textContent"), 'message true Write a commit message to commit.', 'a missing message is said by its field, which takes the focus');
+    if (shots) await page.screenshot({ path: join(shots, `changes-message-missing-${mode}.png`) });
     assert.deepEqual(await undescribed(page), [], 'a commit refused: every control says what it does');
     await page.getByLabel('Commit message').fill('fail');
+    assert.equal(await missing.count(), 0, 'and no longer once one is written');
     await page.evaluate('window.holdCommit()');
     await page.getByRole('button', { name: 'Commit 1 change' }).click();
     await page.getByText('Committing the changes.').waitFor();
     assert.deepEqual(await undescribed(page), [], 'committing: every control says what it does');
-    await page.evaluate('window.releaseCommit()');
-    await page.getByText('Git refused: the pre-commit hook failed.').waitFor();
+    assert.deepEqual(await toastOf(page, () => page.evaluate('window.releaseCommit()')), { text: 'The commit in fix-login did not finish. Git refused: the pre-commit hook failed. Put that right, then try again.', tone: 'danger', priority: 'high' }, 'a commit that failed stays, as the person may have looked away');
     await page.getByLabel('Commit message').fill('Add the login test');
-    await page.getByRole('button', { name: 'Commit 1 change' }).click();
-    await page.getByText('Committed bbbbbbb with 1 changed files.').waitFor();
-    assert.equal(await page.getByText('Every change is committed.').count(), 1);
+    assert.deepEqual(await toastOf(page, () => page.getByRole('button', { name: 'Commit 1 change' }).click()), { text: 'Committed 1 changed file in fix-login, as bbbbbbb.', tone: 'success', priority: 'low' });
+    await page.getByText('Every change is committed.').waitFor();
     assert.deepEqual(await undescribed(page), [], 'every change committed: every control says what it does');
     assert.equal(await page.getByRole('button', { name: 'Commit 0 changes' }).isDisabled(), true);
     const commit = (await page.evaluate<{ method: string; input: Record<string, unknown> }[]>('window.calls')).filter((call) => call.method === 'commit-workspace').pop();
