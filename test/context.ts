@@ -58,6 +58,6 @@ export function makeRepository(base: string, name = 'project'): string {
   return repository;
 }
 
-export function workspace(configuration: Record<string, string>): ProvisionedWorkspace {
-  return { id: 'workspace-1', configuration };
+export function workspace(directory: string, configuration: Record<string, string> = {}): ProvisionedWorkspace {
+  return { id: 'workspace-1', directory, configuration };
 }

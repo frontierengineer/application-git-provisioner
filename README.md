@@ -1,7 +1,8 @@
 # Git provisioner
 
-A Frontier Workspace Provisioner for git workspaces: a git Workspace is a
-repository on a worker, and each of its slots is a worktree of it. It is one of
+A Frontier Workspace Provisioner for git repositories: a person makes the
+directory of a repository on a worker a Workspace, and each session in it works
+in a worktree of its own. It is one of
 Frontier's Initial Applications, written against Frontier's Application
 Interface (`interfaces/application.d.ts`) like any other Application.
 
@@ -10,15 +11,18 @@ is published from.
 
 ## What it does
 
-A person sets a git workspace up on a worker by naming a repository there and a
-number of slots, eight by default. Frontier chooses which free slot a session
-takes; the provisioner only makes the slots and sets a session's work up in one.
+A person chooses a directory on a worker, and how many sessions may work in it
+at once, eight by default. Frontier chooses which free slot a session takes; the
+provisioner only makes the slots and sets a session's work up in one.
 
+- **Assess** answers 1 for the top of a git repository, and proposes its default
+  branch as the base and `.frontier-worktrees/<name>` beside it, written out in
+  full, as the worktree directory. It answers 0 for any other directory. A
+  repository with no commits, or one git cannot read, is a failure saying why.
 - **Provision** makes every worktree as the workspace is set up and as its
   number of slots is raised, in a pool beside the repository, each detached at
-  the base. It never clones: where the directory holds no repository, it makes
-  one there, its first commit a README saying why and that the person should
-  remove it and clone the repository they wanted in its place. A worktree
+  the base. It never makes or clones a repository, or makes the directory: one
+  that is no repository is refused. A worktree
   already where a slot goes is taken as that slot, and none is ever removed.
   When git fails after some new worktrees are made, those that stand are
   answered with the failure as the workspace's problem; when none was made,
@@ -34,7 +38,8 @@ takes; the provisioner only makes the slots and sets a session's work up in one.
   session keeps the worktree.
 - **Teardown** removes the free worktrees it is given, when the number of slots
   is lowered or the workspace is removed. A worktree with uncommitted changes
-  fails it, naming the worktree, and nothing is removed. When git fails after
+  fails it, naming the worktree, and nothing is removed. Each is removed from the repository it
+  belongs to. When git fails after
   some are removed, those still standing are answered with why. It never
   touches the repository itself or any branch.
 - **Measure** reports a worktree's size on disk and its last change, within a
@@ -86,7 +91,6 @@ leaves; `workspace-status` reports how the last one ended.
 
 | Field | Meaning |
 | --- | --- |
-| Repository | The git repository on the worker, absolute or starting with `~/`. Required. Made there when none is; never cloned. |
 | Base | The branch or commit each session's new branch starts from. Default the repository's current commit. |
 | Branch prefix | Put before the name of each session's work to make its branch. Default `frontier/`. |
 | Worktree directory | Where the worktrees live. Default `.frontier-worktrees/<repository name>` beside the repository. |

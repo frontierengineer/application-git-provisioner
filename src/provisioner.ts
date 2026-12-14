@@ -1,13 +1,15 @@
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, readdir, realpath, rmdir, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, realpath, rmdir, stat } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 import type {
+  DirectoryAssessment,
   Failure,
   ProvisionedSlots,
   ProvisionedWorkspace,
+  ProvisionerAssessInput,
   ProvisionerMeasureInput,
   ProvisionerProvisionInput,
   ProvisionerReleaseInput,
@@ -21,7 +23,7 @@ import type {
   WorkspaceProvisionerContext,
   WorkspaceProvisionerImplementation,
 } from '../../application';
-import { git, gitOk, runGit } from './git.ts';
+import { firstLine, git, gitOk, runGit } from './git.ts';
 import { failure, text } from './text.ts';
 import { type HeldWorktree, commitKey, heldKey } from './records.ts';
 
@@ -56,20 +58,32 @@ export function expandHome(path: string): string {
   return path;
 }
 
-export function settingsOf(workspace: ProvisionedWorkspace): Settings | null {
+export function poolBeside(repository: string): string {
+  return join(dirname(repository), '.frontier-worktrees', basename(repository));
+}
+
+// The workspace's directory: empty when it names none, and null on a Frontier
+// older than workspaces' directories where its configuration has none either.
+// Such a Frontier hands no directory, and keeps it where this Application once
+// declared a field for it.
+export function directoryOf(workspace: ProvisionedWorkspace): string | null {
+  const { directory, configuration } = workspace as { directory?: string; configuration: ProvisionedWorkspace['configuration'] };
+  if (directory !== undefined) return directory;
+  const { repository } = configuration;
+  return typeof repository === 'string' && repository.trim() !== '' ? resolve(expandHome(repository.trim())) : null;
+}
+
+export function settingsOf(workspace: ProvisionedWorkspace, repository: string): Settings {
   const value = (key: string) => {
     const raw = workspace.configuration[key];
     return typeof raw === 'string' ? raw.trim() : '';
   };
-  const repositoryText = value('repository');
-  if (repositoryText === '') return null;
-  const repository = resolve(expandHome(repositoryText));
   const pool = value('poolDirectory');
   return {
     repository,
     base: value('base'),
     branchPrefix: workspace.configuration.branchPrefix === undefined ? 'frontier/' : value('branchPrefix'),
-    poolRoot: pool === '' ? join(dirname(repository), '.frontier-worktrees', basename(repository)) : resolve(expandHome(pool)),
+    poolRoot: pool === '' ? poolBeside(repository) : resolve(expandHome(pool)),
   };
 }
 
@@ -173,12 +187,12 @@ type Answer<T> = T | Failure | Unavailable;
 // measure() answers within a call's wait.
 const checkTimeoutMilliseconds = 10_000;
 
+// assess() runs git several times, all of it within 10 seconds.
+const assessTimeoutMilliseconds = 2_000;
+
 export function createGitWorktreeProvisioner(context: WorkspaceProvisionerContext): WorkspaceProvisionerImplementation {
   const mutex = new Mutex();
   const t = (token: string, values: Record<string, string | number> = {}) => text(context, token, values);
-
-  const settingsOrFailure = (workspace: ProvisionedWorkspace): Settings | Failure =>
-    settingsOf(workspace) ?? failure(t('error.repository_required'), false, 'repository');
 
   const isRepository = async (path: string) => existsSync(path) && (await gitOk(['rev-parse', '--is-inside-work-tree'], { cwd: path, timeoutMilliseconds: checkTimeoutMilliseconds }));
 
@@ -189,21 +203,59 @@ export function createGitWorktreeProvisioner(context: WorkspaceProvisionerContex
     return run.code === null && /ENOENT/.test(run.stderr) ? failure(t('error.git_missing'), false) : null;
   };
 
-  // Never clones: a directory with no repository is given a new one, its
-  // first commit a README saying why, and the person's files left as they are.
-  async function ensureRepository(settings: Settings): Promise<Failure | null> {
+  // Never makes or clones a repository: a directory that is none is refused.
+  async function repositoryMissing(settings: Settings): Promise<Failure | null> {
     const noGit = await gitMissing();
     if (noGit) return noGit;
-    if (await isRepository(settings.repository)) return null;
-    await mkdir(settings.repository, { recursive: true });
-    const existing = new Set(await readdir(settings.repository));
-    const readme = existing.has('README.md') ? 'FRONTIER-README.md' : 'README.md';
-    await git(['init', '--quiet'], { cwd: settings.repository });
-    await writeFile(join(settings.repository, readme), t('readme.text', { repository: settings.repository }));
-    await git(['add', '--', readme], { cwd: settings.repository });
-    await git(['commit', '--quiet', '--no-verify', '-m', t('readme.commit')], { cwd: settings.repository, env: committer });
-    void context.logger.info('Made a repository where there was none', { repository: settings.repository });
-    return null;
+    return (await isRepository(settings.repository)) ? null : failure(t('error.not_repository', { directory: settings.repository }), false);
+  }
+
+  // The repository a worktree belongs to: the first git lists is the one the
+  // others were made from.
+  async function repositoryOf(worktree: string): Promise<string | null> {
+    if (worktree === '' || !existsSync(worktree)) return null;
+    const run = await runGit(['worktree', 'list', '--porcelain'], { cwd: worktree, timeoutMilliseconds: checkTimeoutMilliseconds });
+    const first = run.code === 0 ? parseWorktrees(run.stdout)[0] : undefined;
+    return first === undefined ? null : canonical(first.path);
+  }
+
+  // One at a time for each repository, however the path to it is written.
+  const oneAtATime = async <T>(path: string, work: () => Promise<T>): Promise<T> => mutex.run((await repositoryOf(path)) ?? (await canonical(path)), work);
+
+  // A workspace made before workspaces had directories may name none, and is
+  // worked on from the slot it hands in.
+  async function settingsFrom(workspace: ProvisionedWorkspace, slotDirectory: string): Promise<Settings | null> {
+    const repository = directoryOf(workspace) || (await repositoryOf(slotDirectory));
+    return repository === null ? null : settingsOf(workspace, repository);
+  }
+
+  async function defaultBranch(directory: string, checkedOut: string): Promise<string> {
+    const run = async (args: readonly string[]): Promise<string> => {
+      const answer = await runGit(args, { cwd: directory, timeoutMilliseconds: assessTimeoutMilliseconds });
+      return answer.code === 0 ? answer.stdout.trim() : '';
+    };
+    const branches = new Set((await run(['for-each-ref', '--format=%(refname:short)', 'refs/heads', 'refs/remotes'])).split('\n'));
+    const remote = await run(['symbolic-ref', '--short', '--quiet', 'refs/remotes/origin/HEAD']);
+    const named = [remote.replace(/^origin\//, ''), remote, await run(['config', '--get', 'init.defaultBranch']), 'main', 'master'];
+    return named.find((name) => name !== '' && branches.has(name)) ?? checkedOut;
+  }
+
+  async function assess({ directory }: ProvisionerAssessInput): Promise<Answer<DirectoryAssessment>> {
+    if (!existsSync(join(directory, '.git'))) return { confidence: 0 };
+    const noGit = await gitMissing();
+    if (noGit) return noGit;
+    const options = { cwd: directory, timeoutMilliseconds: assessTimeoutMilliseconds };
+    const top = await runGit(['rev-parse', '--show-toplevel'], options);
+    if (top.code !== 0) return failure(t('error.unreadable_repository', { reason: firstLine(top) }), true);
+    if ((await canonical(top.stdout.trim())) !== (await canonical(directory))) return { confidence: 0 };
+    if (!(await gitOk(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], options))) return failure(t('error.empty_repository', { repository: directory }), false);
+    const head = await runGit(['symbolic-ref', '--short', '--quiet', 'HEAD'], options);
+    const checkedOut = head.code === 0 ? head.stdout.trim() : '';
+    return {
+      confidence: 1,
+      reason: checkedOut === '' ? t('assessed.detached') : t('assessed.on_branch', { branch: checkedOut }),
+      configuration: { base: await defaultBranch(directory, checkedOut), poolDirectory: poolBeside(directory) },
+    };
   }
 
   async function worktreesOf(repository: string): Promise<Worktree[]> {
@@ -221,7 +273,7 @@ export function createGitWorktreeProvisioner(context: WorkspaceProvisionerContex
       return (await revision(settings.repository, settings.base))
         ?? failure(t('error.unknown_base', { base: settings.base, repository: settings.repository }), false, 'base');
     }
-    return (await revision(settings.repository, 'HEAD')) ?? failure(t('error.empty_repository', { repository: settings.repository }), false, 'repository');
+    return (await revision(settings.repository, 'HEAD')) ?? failure(t('error.empty_repository', { repository: settings.repository }), false);
   }
 
   async function isDirty(directory: string): Promise<boolean> {
@@ -293,14 +345,16 @@ export function createGitWorktreeProvisioner(context: WorkspaceProvisionerContex
   }
 
   async function provision(input: ProvisionerProvisionInput): Promise<Answer<ProvisionedSlots>> {
-    const settings = settingsOrFailure(input.workspace);
-    if ('ok' in settings) return settings;
-    return mutex.run(settings.repository, async () => {
+    const directory = directoryOf(input.workspace);
+    if (directory === null) return failure(t('error.older_frontier'), false);
+    if (directory === '') return failure(t('error.no_directory'), false);
+    const settings = settingsOf(input.workspace, directory);
+    return oneAtATime(settings.repository, async () => {
       const kept: Slot[] = [];
       const fresh: string[] = [];
       let handedInDone = 0;
       try {
-        const missing = await ensureRepository(settings);
+        const missing = await repositoryMissing(settings);
         if (missing) return missing;
         const root = await poolRoot(settings);
         if (typeof root !== 'string') return root;
@@ -350,15 +404,21 @@ export function createGitWorktreeProvisioner(context: WorkspaceProvisionerContex
   }
 
   async function take(input: ProvisionerTakeInput): Promise<Answer<Slot>> {
-    const settings = settingsOrFailure(input.workspace);
-    if ('ok' in settings) return settings;
     const directory = input.slot.slotDirectory;
+    const noGit = await gitMissing();
+    if (noGit) return noGit;
+    const settings = await settingsFrom(input.workspace, directory);
+    if (settings === null) return failure(t('error.worktree_gone', { path: directory }), false);
     const branch = branchFor(settings.branchPrefix, input.holder.name);
-    return mutex.run(settings.repository, async () => {
+    return oneAtATime(settings.repository, async () => {
       try {
-        const noGit = await gitMissing();
-        if (noGit) return noGit;
-        if (!existsSync(directory) || !(await isRepository(directory))) return failure(t('error.worktree_gone', { path: directory }), false);
+        const belongsTo = await repositoryOf(directory);
+        if (belongsTo === null) return failure(t('error.worktree_gone', { path: directory }), false);
+        const repository = await repositoryOf(settings.repository);
+        if (repository === null) return failure(t('error.not_repository', { directory: settings.repository }), false);
+        if (belongsTo !== repository) {
+          return failure(t('error.other_repository', { path: directory, other: belongsTo, repository: settings.repository }), false);
+        }
         if (!(await gitOk(['check-ref-format', '--branch', branch], { cwd: settings.repository }))) {
           return failure(t('error.bad_branch', { branch }), false);
         }
@@ -404,9 +464,8 @@ export function createGitWorktreeProvisioner(context: WorkspaceProvisionerContex
       await forget();
       return;
     }
-    const settings = settingsOrFailure(input.workspace);
-    if ('ok' in settings) return settings;
-    return mutex.run(settings.repository, async () => {
+    const settings = settingsOf(input.workspace, (await repositoryOf(directory)) ?? directory);
+    return oneAtATime(settings.repository, async () => {
       try {
         if (await isDirty(directory)) {
           if ((await currentBranch(directory)) === null) {
@@ -422,38 +481,40 @@ export function createGitWorktreeProvisioner(context: WorkspaceProvisionerContex
     });
   }
 
+  async function removeIfEmpty(directory: string): Promise<void> {
+    if (existsSync(directory) && (await readdir(directory)).length === 0) await rmdir(directory);
+  }
+
+  // Each worktree is removed from the repository it belongs to, which is not
+  // the workspace's where an earlier Frontier let a person change that.
   async function teardown(input: ProvisionerTeardownInput): Promise<Answer<void | SlotsLeft>> {
-    const settings = settingsOrFailure(input.workspace);
-    if ('ok' in settings) return settings;
-    if (!(await isRepository(settings.repository))) return;
-    return mutex.run(settings.repository, async (): Promise<Answer<void | SlotsLeft>> => {
+    const directory = directoryOf(input.workspace) ?? '';
+    return oneAtATime(directory === '' ? input.slots[0]?.slotDirectory ?? '' : directory, async (): Promise<Answer<void | SlotsLeft>> => {
       let removed = 0;
       try {
-        const root = await poolRoot(settings);
-        if (typeof root !== 'string') return root;
-        await runGit(['worktree', 'prune'], { cwd: settings.repository });
-        const registered = new Set((await worktreesOf(settings.repository)).map((worktree) => worktree.path));
-        const removable: string[] = [];
+        const removable: { path: string; repository: string }[] = [];
         const dirty: string[] = [];
         for (const slot of input.slots) {
           const path = await canonical(slot.slotDirectory);
-          if (!registered.has(path) || !existsSync(path)) continue;
+          const repository = await repositoryOf(path);
+          if (repository === null || repository === path) continue;
+          if (!(await worktreesOf(repository)).some((worktree) => worktree.path === path)) continue;
           if (await isDirty(path)) dirty.push(path);
-          else removable.push(path);
+          else removable.push({ path, repository });
         }
         if (dirty.length > 0) return failure(t('error.teardown_dirty', { paths: dirty.join(', ') }), false);
-        for (const path of removable) {
-          await git(['worktree', 'remove', '--force', path], { cwd: settings.repository });
+        for (const { path, repository } of removable) {
+          await git(['worktree', 'remove', '--force', path], { cwd: repository });
           removed += 1;
         }
-        await runGit(['worktree', 'prune'], { cwd: settings.repository });
-        if (existsSync(root) && (await readdir(root)).length === 0) {
-          await rmdir(root);
-          const parent = dirname(root);
-          if (basename(parent) === '.frontier-worktrees' && (await readdir(parent)).length === 0) await rmdir(parent);
+        const repositories = new Set([...removable.map(({ repository }) => repository), ...(directory === '' ? [] : [directory])]);
+        for (const repository of repositories) if (await isRepository(repository)) await runGit(['worktree', 'prune'], { cwd: repository });
+        for (const root of new Set(removable.map(({ path }) => dirname(path)))) {
+          await removeIfEmpty(root);
+          if (basename(dirname(root)) === '.frontier-worktrees') await removeIfEmpty(dirname(root));
         }
       } catch (error) {
-        const failed = gitFailure('error.teardown_failed', { repository: settings.repository }, error);
+        const failed = gitFailure('error.teardown_failed', { repository: directory }, error);
         if (removed === 0) return failed;
         return { slots: input.slots.filter((slot) => existsSync(slot.slotDirectory)), problem: failed.message };
       }
@@ -487,5 +548,5 @@ export function createGitWorktreeProvisioner(context: WorkspaceProvisionerContex
     return { sizeBytes: await directorySizeBytes(directory), lastUsedAt: times.length > 0 ? Math.max(...times) : null };
   }
 
-  return { provision, take, release, teardown, measure };
+  return { assess, provision, take, release, teardown, measure };
 }

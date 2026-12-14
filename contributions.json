@@ -2,23 +2,15 @@
   "id": "github.com/frontierengineer/application-git-provisioner",
   "title": "Git provisioner",
   "color": "#e8590c",
-  "description": "Makes each git workspace's slots worktrees of its repository on a worker, gives each session a branch of its own, keeps its uncommitted work when it releases its worktree, and shows what changed in each worktree to review, commit or discard.",
+  "description": "Gives each session in a git repository a worktree and a branch of its own, keeps its uncommitted work when it releases its worktree, and shows what changed in each worktree to review, commit or discard.",
   "worker": {
     "workspaceProvisioner": {
       "configuration": [
         {
           "type": "text",
-          "key": "repository",
-          "label": "Repository",
-          "description": "The git repository on this worker the workspace is, as an absolute path or starting with ~/. Where it holds no repository, one is made there with a README; nothing is ever cloned.",
-          "required": true,
-          "placeholder": "~/code/project"
-        },
-        {
-          "type": "text",
           "key": "base",
           "label": "Base",
-          "description": "The branch or commit each session's new branch starts from. Empty means the repository's current commit.",
+          "description": "The branch or commit each session's work starts from. Empty means what the repository has checked out.",
           "placeholder": "main"
         },
         {
@@ -32,16 +24,16 @@
           "type": "text",
           "key": "poolDirectory",
           "label": "Worktree directory",
-          "description": "Where the worktrees are made. Empty means a .frontier-worktrees directory beside the repository."
+          "description": "Where the worktrees are kept, as an absolute path or starting with ~/. Empty means a .frontier-worktrees directory beside the repository."
         }
       ],
       "provisioning": {
         "active": "Making the workspace's worktrees",
-        "slow": "Checking out the repository once for each slot. A large repository takes a while."
+        "slow": "Checking the repository out once for each session that can work in it at once. A large repository takes a while."
       },
       "slots": {
         "default": 8,
-        "note": "Each slot is a git worktree on disk, made when the workspace is set up, so each costs a checkout's worth of space."
+        "note": "Each session gets a git worktree of its own. They are made now, and each takes the space of a checkout."
       }
     }
   },
