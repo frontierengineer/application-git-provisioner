@@ -1,17 +1,22 @@
-import type { PanelContext, Result, Subscription } from '../../../application';
-import type { CommitOutcome, HeldWorktree } from '../records.ts';
-import type { ChangedFile, Commit, CommitMessage, WorkspaceStatus } from '../review.ts';
-import { failedToast, text } from '../text.ts';
+import type { PanelContext, PanelMountAnswer, Project, ProjectWorkspace, Result, WorkspaceChanges, WorkspaceCommit, WorkspaceFileChange } from '../../../application';
+import { commitOutcome, discardOutcome, pathsOf } from '../outcomes.ts';
+import { sentence, text } from '../text.ts';
 import { fill, h, icon, style } from './dom.ts';
 import { css } from './styles.ts';
 
 const branchIcon = ['M6 4v12', 'M6 16a2 2 0 1 0 0 4 2 2 0 0 0 0-4z', 'M18 8a2 2 0 1 0 0-4 2 2 0 0 0 0 4z', 'M18 8c0 5-6 4-11.5 8'];
+const projectIcon = ['M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z'];
 const refreshIcon = ['M21 12a9 9 0 1 1-3-6.7L21 8', 'M21 3v5h-5'];
 const backIcon = ['m15 18-6-6 6-6'];
-const kindLetters: Record<ChangedFile['kind'], string> = { modified: 'M', added: 'A', deleted: 'D', renamed: 'R', copied: 'C', untracked: 'U', conflicted: '!', 'type-changed': 'T' };
+type Kind = WorkspaceFileChange['kind'];
+const kindLetters: Record<Kind, string> = { modified: 'M', added: 'A', deleted: 'D', renamed: 'R', copied: 'C', untracked: 'U', conflicted: '!', type_changed: 'T' };
+const kindTones: Record<Kind, string> = { modified: 'info', added: 'success', deleted: 'danger', renamed: 'info', copied: 'info', untracked: 'success', conflicted: 'danger', type_changed: 'info' };
 // What a control says it does, for the info bar: its name first, then one sentence.
 const said = (title: string, description: string): Record<string, string> => ({ 'data-info-title': title, 'data-info': description });
-const kindTones: Record<ChangedFile['kind'], string> = { modified: 'info', added: 'success', deleted: 'danger', renamed: 'info', copied: 'info', untracked: 'success', conflicted: 'danger', 'type-changed': 'info' };
+
+// A tree item's key: a project's and a workspace's never meet, whatever their ids.
+const projectKey = (id: string): string => `p:${id}`;
+const workspaceKey = (id: string): string => `w:${id}`;
 
 export function parseDiff(diff: string): { sign: '+' | '-' | '@' | 'h' | ' '; line: string }[] {
   const lines = diff.split('\n');
@@ -39,18 +44,28 @@ function pathElement(path: string): HTMLElement {
 /** Wide shows the list beside the workspace chosen; compact shows one, then the other. */
 export type Layout = 'wide' | 'compact';
 
-type Committing = { sessionId: string; workName: string; sawCommitting: boolean; subscription: Subscription | null; step: string };
+type Entry = { project: Project; workspace: ProjectWorkspace };
+// A commit under way in a workspace, and the step it last said it took.
+type Committing = { name: string; step: string };
+// The controls that follow which files are chosen, changed in place as a box
+// is ticked, so ticking one never redraws the list under the pointer.
+type Choice = { files: WorkspaceFileChange[]; busy: boolean; commit: HTMLButtonElement; discard: HTMLButtonElement; all: HTMLInputElement };
 
 export class ChangesApp {
   private readonly context: PanelContext;
   private readonly layout: Layout;
-  private workspaces: HeldWorktree[] = [];
-  private statuses = new Map<string, WorkspaceStatus>();
+  private projects: Project[] = [];
+  private reads = new Map<string, Result<WorkspaceChanges>>();
   private workerTitles = new Map<string, string>();
   private selected: string | null;
-  private log: Commit[] = [];
+  private log: WorkspaceCommit[] = [];
   private loadProblem = '';
-  private committing: Committing | null = null;
+  private readonly committing = new Map<string, Committing>();
+  // The chosen workspace's files left out of a commit or a discard; every
+  // other file, a new one included, is chosen.
+  private readonly excluded = new Set<string>();
+  private readonly collapsed = new Set<string>();
+  private choice: Choice | null = null;
   private drawn = '';
   private loading = false;
   private reloadAgain = false;
@@ -67,11 +82,19 @@ export class ChangesApp {
     this.layout = layout;
     this.selected = context.surfacePreferences.get<string | null>('selected', null);
     this.message.placeholder = this.t('changes.message_placeholder');
-    this.message.addEventListener('input', () => this.wantMessage(false));
+    this.message.addEventListener('input', () => this.wantMessage(''));
     this.tree = h('frontier-tree', { label: this.t('changes.workspaces') });
+    // A project is opened and closed, never chosen: only a workspace is shown.
     this.tree.addEventListener('frontier-select', (event) => {
-      const key = (event as CustomEvent<{ keys: string[] }>).detail.keys[0] ?? null;
-      if (key !== null && key !== this.selected) this.select(key);
+      const key = (event as CustomEvent<{ keys: string[] }>).detail.keys[0] ?? '';
+      const id = key.startsWith('w:') ? key.slice(2) : null;
+      if (id !== null && id !== this.selected) this.select(id);
+      else this.tree.setAttribute('selected', this.selected === null ? '' : workspaceKey(this.selected));
+    });
+    this.tree.addEventListener('frontier-toggle', (event) => {
+      const { key, expanded } = (event as CustomEvent<{ key: string; expanded: boolean }>).detail;
+      if (expanded) this.collapsed.delete(key);
+      else this.collapsed.add(key);
     });
     this.nav = h('nav', { class: 'workspaces', 'aria-label': this.t('changes.workspaces'), 'data-size': '300px', 'data-min': '220px', 'data-max': '480px' },
       h('frontier-stack', { fill: true, gap: '0' },
@@ -90,21 +113,18 @@ export class ChangesApp {
 
   private readonly t = (token: string, values: Record<string, string | number> = {}): string => text(this.context, token, values);
 
-  private call<T>(methodId: string, input: Record<string, unknown> = {}): Promise<Result<T>> {
-    return this.context.methods.call<T>(this.context.applicationId, methodId, input);
-  }
-
   async start(): Promise<void> {
     document.body.append(style(css), this.root);
-    this.context.store.watch('held/', () => void this.reload());
+    // A project added, changed or removed, or a workspace of one made, joined,
+    // left or removed, is told; a file changed in a workspace is not, so what
+    // is shown is also read again while the person looks at it.
+    this.context.projects.onChanged(() => void this.reload());
+    this.context.workers.onChanged(() => void this.reload());
     this.context.lifecycle.onFocus(() => void this.reload());
     const timer = window.setInterval(() => {
-      if (this.context.lifecycle.isFocused() || this.committing) void this.reload();
+      if (this.context.lifecycle.isFocused()) void this.reload();
     }, 10_000);
-    this.context.lifecycle.onUnmount(() => {
-      window.clearInterval(timer);
-      this.committing?.subscription?.unsubscribe();
-    });
+    this.context.lifecycle.onUnmount(() => window.clearInterval(timer));
     await this.reload();
   }
 
@@ -127,121 +147,170 @@ export class ChangesApp {
     }
   }
 
+  private entries(): Entry[] {
+    return this.projects.flatMap((project) => project.workspaces.map((workspace) => ({ project, workspace })));
+  }
+
   private async read(): Promise<void> {
-    const listed = await this.call<{ workspaces: HeldWorktree[] }>('list-workspaces');
+    const listed = await this.context.projects.list();
     if (!listed.ok) {
       this.loadProblem = listed.message;
       this.draw();
       return;
     }
-    this.workspaces = listed.value.workspaces;
+    this.projects = listed.value;
+    this.loadProblem = '';
     const workers = await this.context.workers.list();
     if (workers.ok) for (const worker of workers.value) this.workerTitles.set(worker.id, worker.title());
-    this.loadProblem = '';
-    const statuses = await Promise.all(this.workspaces.map(async (workspace) => [workspace.sessionId, await this.call<WorkspaceStatus>('workspace-status', { sessionId: workspace.sessionId })] as const));
-    this.statuses.clear();
-    for (const [id, status] of statuses) if (status.ok) this.statuses.set(id, status.value);
-    if (this.selected !== null && !this.workspaces.some((workspace) => workspace.sessionId === this.selected)) this.selected = null;
-    if (this.selected === null && this.layout === 'wide') this.selected = this.workspaces[0]?.sessionId ?? null;
-    if (this.selected) {
-      const log = await this.call<{ commits: Commit[] }>('workspace-log', { sessionId: this.selected, limit: 15 });
-      this.log = log.ok ? log.value.commits : [];
-      const status = statuses.find(([id]) => id === this.selected)?.[1];
-      this.loadProblem = status && !status.ok ? status.message : '';
+    const entries = this.entries();
+    // A workspace that cannot be worked in now says why without being asked.
+    const readable = entries.filter(({ project, workspace }) => (project.problem ?? workspace.problem) === null);
+    this.reads = new Map(await Promise.all(readable.map(async ({ workspace }) => [workspace.id, await this.context.projects.changes(workspace.id)] as const)));
+    if (this.selected !== null && !entries.some(({ workspace }) => workspace.id === this.selected)) this.selected = null;
+    if (this.selected === null && this.layout === 'wide') this.selected = entries[0]?.workspace.id ?? null;
+    this.log = [];
+    if (this.selected !== null && this.reads.get(this.selected)?.ok) {
+      const log = await this.context.projects.log(this.selected, 15);
+      if (log.ok) this.log = log.value;
     }
-    this.followCommit();
     this.draw();
   }
 
-  // A commit's publication can be lost with the connection; its outcome is
-  // then read from the workspace's status, once it has been seen under way.
-  private followCommit(): void {
-    if (!this.committing) return;
-    const last: CommitOutcome | null = this.statuses.get(this.committing.sessionId)?.lastCommit ?? null;
-    if (last?.state === 'committing') this.committing.sawCommitting = true;
-    else if (last && this.committing.sawCommitting) this.finishCommit(last);
+  private wantMessage(said: string): void {
+    this.messageMissing.textContent = said;
+    this.messageMissing.hidden = said === '';
+    this.message.setAttribute('aria-invalid', String(said !== ''));
   }
 
-  private wantMessage(wanted: boolean): void {
-    this.messageMissing.textContent = wanted ? this.t('changes.message_required') : '';
-    this.messageMissing.hidden = !wanted;
-    this.message.setAttribute('aria-invalid', String(wanted));
-  }
-
-  private select(sessionId: string | null): void {
-    this.selected = sessionId;
-    this.context.surfacePreferences.set('selected', sessionId);
-    this.wantMessage(false);
+  private select(workspaceId: string | null): void {
+    this.selected = workspaceId;
+    this.context.surfacePreferences.set('selected', workspaceId);
+    this.wantMessage('');
     this.openDiffs.clear();
+    this.excluded.clear();
     this.message.value = '';
     this.draw(true);
     void this.reload();
   }
 
+  private workerOf(project: Project): string {
+    return this.workerTitles.get(project.workerId) ?? this.t('changes.unknown_worker');
+  }
+
+  // A worktree by its branch, named once; the project's own checkout by what
+  // it has checked out, where that was read.
+  private nameOf(workspace: ProjectWorkspace): string {
+    if (workspace.branch !== null) return workspace.branch;
+    const read = this.reads.get(workspace.id);
+    const branch = read?.ok ? read.value.branch : null;
+    return branch ? this.t('changes.checkout_on', { branch }) : this.t('changes.checkout');
+  }
+
+  private badgeOf({ project, workspace }: Entry): HTMLElement {
+    const t = this.t;
+    const badge = (tone: string, said: string) => h('frontier-badge', { class: 'count', 'data-tone': tone }, said);
+    if (project.problem !== null || workspace.problem !== null) {
+      return badge('muted', t(workspace.state === 'making' ? 'changes.state_making' : workspace.state === 'removing' ? 'changes.state_removing' : 'changes.state_problem'));
+    }
+    const read = this.reads.get(workspace.id);
+    if (read === undefined) return badge('muted', t('changes.unknown'));
+    if (!read.ok) return read.unavailable ? badge('muted', t('changes.unavailable')) : badge('danger', t('changes.unknown'));
+    const count = read.value.changes.length;
+    return badge(count > 0 ? 'warning' : 'muted', t(count === 1 ? 'changes.one_change' : 'changes.count', { count }));
+  }
+
   // Redraws only when what is shown changed, so a background refresh keeps
   // open diffs, their scroll and the focus where they are.
   private draw(force = false): void {
-    const shown = JSON.stringify([this.workspaces, [...this.statuses], [...this.workerTitles], this.selected, this.log, this.loadProblem, this.committing?.step ?? null]);
+    const shown = JSON.stringify([this.projects, [...this.reads], [...this.workerTitles], this.selected, this.log, this.loadProblem, [...this.committing]]);
     if (!force && shown === this.drawn) return;
     this.drawn = shown;
     const t = this.t;
-    this.tree.setAttribute('selected', this.selected ?? '');
-    fill(this.tree, h('ul', {}, ...this.workspaces.map((workspace) => {
-      const status = this.statuses.get(workspace.sessionId);
-      const count = status?.files.length ?? 0;
-      return h('li', { 'data-key': workspace.sessionId, ...said(workspace.workName, t('info.workspace')) },
-        h('span', { class: 'entry', title: `${workspace.branch} · ${this.workerTitles.get(workspace.workerId) ?? t('changes.unknown_worker')}` },
+    this.tree.setAttribute('selected', this.selected === null ? '' : workspaceKey(this.selected));
+    this.tree.setAttribute('expanded', this.projects.map((project) => projectKey(project.id)).filter((key) => !this.collapsed.has(key)).join(' '));
+    fill(this.tree, h('ul', {}, ...this.projects.map((project) => h('li', { 'data-key': projectKey(project.id), ...said(project.name, t('info.project')) },
+      h('span', { class: 'entry', title: project.problem ?? t('changes.project_where', { directory: project.directory, worker: this.workerOf(project) }) },
+        icon(...projectIcon),
+        h('span', { class: 'entry-title' }, project.name),
+        project.problem !== null ? h('frontier-badge', { 'data-tone': 'danger' }, t('changes.state_problem')) : null,
+      ),
+      h('ul', {}, ...project.workspaces.map((workspace) => h('li', { 'data-key': workspaceKey(workspace.id), ...said(this.nameOf(workspace), t('info.workspace')) },
+        h('span', { class: 'entry', title: project.problem ?? workspace.problem ?? workspace.directory },
           icon(...branchIcon),
-          h('span', { class: 'entry-title' }, workspace.workName),
-          h('frontier-badge', { class: 'count', 'data-tone': status ? (count > 0 ? 'warning' : 'muted') : 'danger' },
-            status ? t(count === 1 ? 'changes.one_change' : 'changes.count', { count }) : t('changes.unknown')),
+          h('span', { class: 'entry-title' }, this.nameOf(workspace)),
+          this.badgeOf({ project, workspace }),
         ),
-      );
-    })));
-    const workspace = this.workspaces.find((entry) => entry.sessionId === this.selected) ?? null;
-    if (this.workspaces.length === 0) {
+      ))),
+    ))));
+    const entry = this.entries().find(({ workspace }) => workspace.id === this.selected) ?? null;
+    this.choice = null;
+    if (this.loadProblem !== '' && this.projects.length === 0) {
       fill(this.detail, h('frontier-empty', {},
-        icon(...branchIcon),
+        icon(...projectIcon),
+        h('h2', {}, t('changes.unread_heading')),
+        h('p', {}, sentence(this.loadProblem)),
+        h('button', { type: 'button', ...said(t('changes.check_again'), t('info.check_again')), onclick: () => void this.reload() }, t('changes.check_again')),
+      ));
+    } else if (this.projects.length === 0) {
+      fill(this.detail, h('frontier-empty', {},
+        icon(...projectIcon),
         h('h2', {}, t('changes.empty_heading')),
         h('p', {}, t('changes.empty')),
         h('button', { type: 'button', ...said(t('changes.check_again'), t('info.check_again')), onclick: () => void this.reload() }, t('changes.check_again')),
       ));
-    } else if (workspace) {
-      this.drawWorkspace(workspace);
+    } else if (entry) {
+      this.drawWorkspace(entry);
     }
-    if (this.layout === 'compact') fill(this.root, workspace || this.workspaces.length === 0 ? this.detail : this.nav);
+    if (this.layout === 'compact') fill(this.root, entry || this.projects.length === 0 ? this.detail : this.nav);
   }
 
-  private drawWorkspace(workspace: HeldWorktree): void {
+  private drawWorkspace(entry: Entry): void {
     const t = this.t;
-    const status = this.statuses.get(workspace.sessionId) ?? null;
-    const files = status?.files ?? [];
-    const busy = this.committing !== null;
-    const worker = this.workerTitles.get(workspace.workerId) ?? t('changes.unknown_worker');
-    const commitButton = h('button', { type: 'button', 'data-variant': 'primary', disabled: busy || files.length === 0, 'aria-busy': busy ? 'true' : undefined, ...said(t('changes.commit_section'), t('info.commit')) },
-      files.length === 1 ? t('changes.commit_one') : t('changes.commit', { count: files.length }));
-    commitButton.addEventListener('click', () => void this.commit(workspace));
+    const { project, workspace } = entry;
+    const problem = project.problem ?? workspace.problem;
+    const read = problem === null ? this.reads.get(workspace.id) ?? null : null;
+    const changes = read?.ok ? read.value : null;
+    const files = changes?.changes ?? [];
+    const committing = this.committing.get(workspace.id) ?? null;
+    const busy = committing !== null;
+    const name = this.nameOf(workspace);
+    // Why it cannot be read: worked in by nobody now, or its worker away, said
+    // calmly; a refusal said as one.
+    const why = problem ?? (read && !read.ok ? read.message : this.loadProblem);
+    const tone = problem !== null || (read && !read.ok && read.unavailable) ? 'warning' : 'danger';
+    const commitButton = h('button', { type: 'button', 'data-variant': 'primary', 'aria-busy': busy ? 'true' : undefined, ...said(t('changes.commit_section'), t('info.commit')) });
+    commitButton.addEventListener('click', () => void this.commit(entry, files));
+    const discardChosen = h('button', { type: 'button', 'data-variant': 'ghost', 'data-size': 'small', 'data-tone': 'danger', ...said(t('changes.discard_chosen'), t('info.discard_chosen')) }, t('changes.discard_chosen'));
+    discardChosen.addEventListener('click', () => void this.discard(entry, files.filter((file) => !this.excluded.has(file.path))));
+    const all = h('input', { type: 'checkbox', 'aria-label': t('changes.choose_all'), ...said(t('changes.choose_all'), t('info.choose_all')) });
+    all.addEventListener('change', () => {
+      if (all.checked) this.excluded.clear();
+      else for (const file of files) this.excluded.add(file.path);
+      for (const box of this.detail.querySelectorAll<HTMLInputElement>('input.choose')) box.checked = all.checked;
+      this.showChoice();
+    });
     this.message.disabled = files.length === 0 || busy;
     fill(this.detail, h('frontier-stack', { fill: true, gap: '0' },
       h('frontier-row', { padding: '4', gap: '3' },
         this.layout === 'compact' ? h('button', { type: 'button', 'data-variant': 'ghost', 'aria-label': t('changes.back'), ...said(t('changes.back'), t('info.back')), onclick: () => this.select(null) }, icon(...backIcon)) : null,
         h('frontier-stack', { gap: '1' },
-          h('h2', {}, workspace.workName),
+          h('h2', {}, name),
           h('frontier-row', { wrap: true, gap: '2' },
-            h('frontier-badge', { 'data-tone': files.length > 0 ? 'warning' : 'success' }, t(files.length === 1 ? 'changes.one_change' : 'changes.count', { count: files.length })),
-            h('small', {}, t('changes.meta', { branch: status?.branch ?? workspace.branch, worker })),
+            changes ? h('frontier-badge', { 'data-tone': files.length > 0 ? 'warning' : 'success' }, t(files.length === 1 ? 'changes.one_change' : 'changes.count', { count: files.length })) : null,
+            h('small', {}, t('changes.meta', { project: project.name, worker: this.workerOf(project) })),
           ),
         ),
       ),
       h('frontier-scroll', {}, h('frontier-stack', { class: 'detail', padding: '4', gap: '5' },
-        this.loadProblem ? h('div', { role: 'status', 'data-tone': 'danger' }, this.loadProblem) : null,
-        busy ? h('div', { role: 'status', 'data-tone': 'info' }, this.committing?.step ? `${this.committing.step}.` : t('changes.committing')) : null,
+        why ? h('div', { role: 'status', 'data-tone': tone }, sentence(why)) : null,
+        committing ? h('div', { role: 'status', 'data-tone': 'info' }, committing.step ? sentence(committing.step) : t('changes.committing')) : null,
         h('dl', {},
-          h('dt', {}, t('changes.branch')), h('dd', {}, h('code', {}, status?.branch ?? workspace.branch)),
-          h('dt', {}, t('changes.upstream')), h('dd', {}, status?.upstream ? t('changes.tracking', { upstream: status.upstream, ahead: status.ahead, behind: status.behind }) : t('changes.no_upstream')),
-          h('dt', {}, t('changes.directory')), h('dd', {}, h('code', {}, workspace.slotDirectory)),
+          h('dt', {}, t('changes.branch')), h('dd', {}, changes ? (changes.branch !== null ? h('code', {}, changes.branch) : t('changes.detached')) : workspace.branch !== null ? h('code', {}, workspace.branch) : t('changes.unread')),
+          changes ? [h('dt', {}, t('changes.upstream')), h('dd', {}, changes.upstream !== null ? t('changes.tracking', { upstream: changes.upstream, ahead: changes.ahead, behind: changes.behind }) : t('changes.no_upstream'))] : null,
+          h('dt', {}, t('changes.directory')), h('dd', {}, h('code', {}, workspace.directory)),
+          h('dt', {}, t('changes.sessions')), h('dd', {}, workspace.sessionIds.length === 0 ? t('changes.no_sessions') : t(workspace.sessionIds.length === 1 ? 'changes.one_session' : 'changes.session_count', { count: workspace.sessionIds.length })),
         ),
-        status ? h('section', { 'aria-label': t('changes.commit_section') },
+        changes ? h('section', { 'aria-label': t('changes.commit_section') },
           h('frontier-card', {},
             h('frontier-stack', { gap: '3' },
               h('label', said(t('changes.message'), t('info.message')), t('changes.message'), this.message, this.messageMissing),
@@ -253,13 +322,18 @@ export class ChangesApp {
             ),
           ),
         ) : null,
-        h('section', { 'aria-labelledby': 'files-heading' },
+        changes ? h('section', { 'aria-labelledby': 'files-heading' },
           h('frontier-stack', { gap: '2' },
-            h('h3', { id: 'files-heading' }, t('changes.files', { count: files.length })),
-            ...files.map((file) => this.fileElement(workspace, file)),
+            h('frontier-row', { gap: '2', class: 'files-heading' },
+              files.length > 0 ? all : null,
+              h('h3', { id: 'files-heading' }, t('changes.files', { count: files.length })),
+              h('frontier-spacer'),
+              files.length > 0 ? discardChosen : null,
+            ),
+            ...files.map((file) => this.fileElement(entry, file, busy)),
           ),
-        ),
-        this.log.length > 0 ? h('section', { 'aria-labelledby': 'log-heading' },
+        ) : null,
+        this.log.length > 0 && changes ? h('section', { 'aria-labelledby': 'log-heading' },
           h('frontier-stack', { gap: '2' },
             h('h3', { id: 'log-heading' }, t('changes.log')),
             h('table', { class: 'log' },
@@ -268,21 +342,47 @@ export class ChangesApp {
                 h('td', {}, h('code', {}, commit.shortHash)),
                 h('td', {}, commit.subject),
                 h('td', {}, commit.author),
-                h('td', {}, new Intl.DateTimeFormat(this.context.currentSurface.language(), { dateStyle: 'medium', timeStyle: 'short' }).format(commit.at)),
+                h('td', {}, new Intl.DateTimeFormat(this.context.currentSurface.language(), { dateStyle: 'medium', timeStyle: 'short' }).format(commit.authoredAt)),
               ))),
             ),
           ),
         ) : null,
       )),
     ));
+    this.choice = { files, busy, commit: commitButton, discard: discardChosen, all };
+    this.showChoice();
   }
 
-  private fileElement(workspace: HeldWorktree, file: ChangedFile): HTMLElement {
+  // The commit button and Discard chosen say and allow what the ticked boxes choose.
+  private showChoice(): void {
+    if (this.choice === null) return;
+    const { files, busy, commit, discard, all } = this.choice;
+    const chosen = files.filter((file) => !this.excluded.has(file.path)).length;
+    const total = files.length;
+    commit.textContent = chosen < total
+      ? this.t('changes.commit_chosen', { count: chosen, total })
+      : this.t(total === 1 ? 'changes.commit_one' : 'changes.commit', { count: total });
+    commit.disabled = busy || chosen === 0;
+    discard.disabled = busy || chosen === 0;
+    all.checked = total > 0 && chosen === total;
+    all.indeterminate = chosen > 0 && chosen < total;
+    all.disabled = busy;
+  }
+
+  private fileElement(entry: Entry, file: WorkspaceFileChange, busy: boolean): HTMLElement {
     const t = this.t;
+    const workspaceId = entry.workspace.id;
     const diff = h('pre', { class: 'diff', tabindex: '0', role: 'region', 'aria-label': t('changes.diff_of', { path: file.path }), 'aria-busy': 'true', ...said(t('changes.diff_of', { path: file.path }), t('info.diff')) }, t('changes.loading'));
-    const discard = h('button', { type: 'button', 'data-variant': 'ghost', 'data-size': 'small', 'data-tone': 'danger', ...said(t('changes.discard'), t('info.discard')) }, t('changes.discard'));
-    discard.addEventListener('click', () => void this.discard(workspace, file));
-    const element = h('details', { class: 'file', open: this.openDiffs.has(file.path) },
+    const discard = h('button', { type: 'button', 'data-variant': 'ghost', 'data-size': 'small', 'data-tone': 'danger', disabled: busy, ...said(t('changes.discard'), t('info.discard')) }, t('changes.discard'));
+    discard.addEventListener('click', () => void this.discard(entry, [file]));
+    const box = h('input', { type: 'checkbox', class: 'choose', 'aria-label': t('changes.choose', { path: file.path }), disabled: busy, ...said(t('changes.choose_title'), t('info.choose')) });
+    box.checked = !this.excluded.has(file.path);
+    box.addEventListener('change', () => {
+      if (box.checked) this.excluded.delete(file.path);
+      else this.excluded.add(file.path);
+      this.showChoice();
+    });
+    const details = h('details', { open: this.openDiffs.has(file.path) },
       h('summary', said(file.originalPath ? `${file.originalPath} → ${file.path}` : file.path, t('info.file')),
         h('frontier-badge', { 'data-tone': kindTones[file.kind], title: t(`kind.${file.kind}`), 'aria-hidden': 'true' }, kindLetters[file.kind]),
         h('span', { class: 'visually-hidden' }, t(`kind.${file.kind}`)),
@@ -296,10 +396,10 @@ export class ChangesApp {
       ),
     );
     const load = async () => {
-      const answer = await this.call<{ diff: string; truncated: boolean; binary?: boolean }>('workspace-diff', { sessionId: workspace.sessionId, path: file.path });
+      const answer = await this.context.projects.diff(workspaceId, file.path);
       diff.removeAttribute('aria-busy');
       if (!answer.ok) {
-        diff.textContent = answer.message;
+        diff.textContent = sentence(answer.message);
         return;
       }
       const lines = parseDiff(answer.value.diff);
@@ -307,84 +407,92 @@ export class ChangesApp {
       fill(diff, ...(lines.length === 0 ? [h('span', { 'data-sign': 'h' }, empty)] : lines.map((line) => h('span', { 'data-sign': line.sign }, line.line))),
         answer.value.truncated ? h('span', { 'data-sign': 'h' }, t('changes.truncated')) : null);
     };
-    element.addEventListener('toggle', () => {
-      if (element.open) {
+    details.addEventListener('toggle', () => {
+      if (details.open) {
         this.openDiffs.add(file.path);
         void load();
       } else {
         this.openDiffs.delete(file.path);
       }
     });
-    if (element.open) void load();
-    return element;
+    if (details.open) void load();
+    return h('div', { class: 'file' }, box, details);
   }
 
-  private async commit(workspace: HeldWorktree): Promise<void> {
+  // Commits the chosen files, or every change where every file is chosen,
+  // following each step and hook as it starts.
+  private async commit(entry: Entry, files: readonly WorkspaceFileChange[]): Promise<void> {
+    const workspaceId = entry.workspace.id;
     if (this.message.value.trim() === '') {
-      this.wantMessage(true);
+      this.wantMessage(this.t('changes.message_required'));
       this.message.focus();
       return;
     }
-    const committing: Committing = { sessionId: workspace.sessionId, workName: workspace.workName, sawCommitting: false, subscription: null, step: '' };
-    this.committing = committing;
-    this.draw();
-    const subscribed = await this.context.methods.subscribe<CommitMessage>(this.context.applicationId, 'commit-workspace',
-      { sessionId: workspace.sessionId, message: this.message.value },
-      (message) => {
-        if (message.state === 'step') this.showStep(committing, message.step);
-        else if (message.state !== 'started') this.finishCommit(message);
-      });
-    if (!subscribed.ok) {
-      this.finishCommit({ state: 'failed', message: subscribed.message });
-      return;
-    }
-    if (this.committing === committing) committing.subscription = subscribed.value;
-    else subscribed.value.unsubscribe();
-  }
-
-  private showStep(committing: Committing, step: string): void {
-    if (this.committing !== committing) return;
-    committing.step = step;
-    this.draw();
-  }
-
-  private finishCommit(outcome: Exclude<CommitMessage, { state: 'started' | 'step' }> | Exclude<CommitOutcome, { state: 'committing' }>): void {
-    if (!this.committing) return;
-    const { subscription, workName: name } = this.committing;
-    subscription?.unsubscribe();
-    this.committing = null;
-    if (outcome.state === 'committed') {
+    const chosen = files.filter((file) => !this.excluded.has(file.path));
+    if (chosen.length === 0 || this.committing.has(workspaceId)) return;
+    const committing: Committing = { name: this.nameOf(entry.workspace), step: '' };
+    this.committing.set(workspaceId, committing);
+    this.draw(true);
+    const message = this.message.value;
+    const input = chosen.length === files.length ? { message } : { message, paths: pathsOf(chosen) };
+    const answer = await this.context.projects.commit(workspaceId, input, (step) => {
+      committing.step = step;
+      this.draw();
+    });
+    this.committing.delete(workspaceId);
+    const outcome = commitOutcome(this.t, committing.name, answer);
+    const here = this.selected === workspaceId;
+    if (answer.ok && here) {
       this.message.value = '';
-      const hash = outcome.commit.slice(0, 7);
-      const said = outcome.files === 1 ? this.t('changes.committed_one', { name, hash }) : this.t('changes.committed', { name, hash, count: outcome.files });
-      // An older Frontier gives no toasts, and the act finishes there all the same.
-      void this.context.toasts?.show({ text: said, tone: 'success', priority: 'low' });
+      this.excluded.clear();
       this.openDiffs.clear();
-    } else {
-      // A commit waits on the repository's hooks, so the person may have looked away: why it failed stays.
-      void this.context.toasts?.show(failedToast(this.t, this.t('changes.commit_failed', { name }), { ok: false, retriable: false, message: outcome.message }));
     }
-    this.draw();
-    void this.reload();
+    this.draw(true);
+    if ('field' in outcome) {
+      if (here) {
+        this.wantMessage(outcome.text);
+        this.message.focus();
+      } else {
+        void this.context.toasts.show({ text: `${this.t('changes.commit_failed', { name: committing.name })} ${outcome.text}`, tone: 'danger', priority: 'high' });
+      }
+    } else {
+      void this.context.toasts.show(outcome.toast);
+    }
+    await this.reload();
   }
 
-  private async discard(workspace: HeldWorktree, file: ChangedFile): Promise<void> {
+  // Discarding cannot be undone, so the person is asked first; where they
+  // cannot be asked, nothing is discarded.
+  private async discard(entry: Entry, files: readonly WorkspaceFileChange[]): Promise<void> {
+    if (files.length === 0) return;
+    const one = files.length === 1 ? files[0]! : null;
+    const paths = pathsOf(files);
+    const names = files.map((file) => file.path);
     const confirmed = await this.context.modals.confirm({
       title: this.t('changes.discard_title'),
-      message: this.t(file.kind === 'untracked' ? 'changes.discard_untracked' : 'changes.discard_message', { path: file.path }),
+      message: one !== null
+        ? this.t(one.kind === 'untracked' ? 'changes.discard_untracked' : 'changes.discard_message', { path: one.path })
+        : this.t('changes.discard_chosen_message', { count: files.length }),
       confirmLabel: this.t('changes.discard'),
       danger: true,
     });
-    if (!confirmed.ok || confirmed.value !== true) return;
-    const answer = await this.call<{ discarded: number }>('discard-changes', { sessionId: workspace.sessionId, paths: [file.path] });
-    void this.context.toasts?.show(answer.ok
-      ? { text: this.t('changes.discarded', { path: file.path }), tone: 'success', priority: 'low' }
-      : failedToast(this.t, this.t('changes.discard_failed', { path: file.path }), answer));
-    this.openDiffs.delete(file.path);
+    if (!confirmed.ok) {
+      void this.context.toasts.show(discardOutcome(this.t, names, paths.length, confirmed));
+      return;
+    }
+    if (confirmed.value !== true) return;
+    const answer = await this.context.projects.discard(entry.workspace.id, paths);
+    void this.context.toasts.show(discardOutcome(this.t, names, paths.length, answer));
+    for (const name of names) {
+      this.openDiffs.delete(name);
+      if (answer.ok) this.excluded.delete(name);
+    }
     await this.reload();
   }
 }
 
-export function mountChanges(context: PanelContext, layout: Layout): Promise<void> {
+export function mountChanges(context: PanelContext, layout: Layout): PanelMountAnswer {
+  // A Frontier older than Projects has no version control to show.
+  if (!('projects' in context) || context.projects === undefined) return { ok: false, unavailable: true, message: text(context, 'changes.older_frontier') };
   return new ChangesApp(context, layout).start();
 }

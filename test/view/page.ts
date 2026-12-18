@@ -1,71 +1,101 @@
-import type { Failure, PanelContext, ToastInput, Unavailable } from '../../../application';
+import type { Failure, PanelContext, Project, ProjectChange, ToastInput, Unavailable, WorkspaceChanges, WorkspaceFileChange } from '../../../application';
 import { registration } from '../../surface.ts';
 import translations from '../../translations.json';
 
 const ok = <T>(value: T) => ({ ok: true as const, value });
-const workspaces = [
-  { sessionId: 'session-1', workName: 'fix-login', branch: 'frontier/fix-login', workerId: 'w1', slotDirectory: '/home/me/.frontier-worktrees/app/slot-1', repository: '/home/me/app', workspaceId: 'workspace-1', takenAt: 2 },
-  { sessionId: 'session-2', workName: 'docs', branch: 'frontier/docs', workerId: 'w1', slotDirectory: '/home/me/.frontier-worktrees/app/slot-2', repository: '/home/me/app', workspaceId: 'workspace-1', takenAt: 1 },
+const ready = { state: 'ready' as const, problem: null, setupTerminalId: null, runTerminalId: null };
+const projects: Project[] = [
+  {
+    id: 'p-app', name: 'app', workerId: 'w1', directory: '/home/me/app', base: 'main', setupCommands: [], teardownCommands: [], runCommands: [], sparsePaths: [], problem: null,
+    workspaces: [
+      { id: 'c-app', kind: 'checkout', directory: '/home/me/app', branch: null, sessionIds: [], ...ready },
+      { id: 'wt-login', kind: 'worktree', directory: '/home/me/.frontier/worktrees/app/fix-login', branch: 'fix-login', sessionIds: ['session-1'], ...ready },
+      { id: 'wt-docs', kind: 'worktree', directory: '/home/me/.frontier/worktrees/app/write-docs', branch: 'write-docs', sessionIds: ['session-2'], ...ready, state: 'making', problem: 'It is being made.' },
+    ],
+  },
+  {
+    id: 'p-notes', name: 'notes', workerId: 'w1', directory: '/home/me/notes', base: 'main', setupCommands: [], teardownCommands: [], runCommands: [], sparsePaths: [],
+    problem: 'Its directory /home/me/notes is gone from Laptop.',
+    workspaces: [{ id: 'c-notes', kind: 'checkout', directory: '/home/me/notes', branch: null, sessionIds: [], ...ready }],
+  },
 ];
-let files = [
+let files: WorkspaceFileChange[] = [
   { path: 'src/login.ts', originalPath: null, kind: 'modified', staged: false },
   { path: 'test/login.test.ts', originalPath: null, kind: 'untracked', staged: false },
+  { path: 'src/session.ts', originalPath: 'src/auth.ts', kind: 'renamed', staged: true },
 ];
-const calls: { method: string; input: Record<string, unknown> }[] = [];
+const changesOf = (workspaceId: string): WorkspaceChanges => (workspaceId === 'wt-login'
+  ? { branch: 'fix-login', upstream: null, ahead: 0, behind: 0, changes: files }
+  : { branch: 'main', upstream: 'origin/main', ahead: 0, behind: 2, changes: [] });
+const calls: { method: string; workspaceId: string; input?: unknown }[] = [];
 const toasts: ToastInput[] = [];
-// What discarding answers in place of discarding; null discards.
-let discarding: Failure | Unavailable | null = null;
-const commits = [{ hash: 'a'.repeat(40), shortHash: 'aaaaaaa', author: 'Claude', at: Date.parse('2026-11-17T10:00:00Z'), subject: 'Wait for the redirect before checking the user' }];
-let confirmAnswer = true;
+// What discarding answers in place of discarding; null discards, 'partly'
+// returns the first path named, then stops.
+let discarding: Failure | Unavailable | 'partly' | null = null;
+const commits = [{ hash: 'a'.repeat(40), shortHash: 'aaaaaaa', author: 'Claude', authoredAt: Date.parse('2026-11-17T10:00:00Z'), subject: 'Wait for the redirect before checking the user' }];
+let confirmAnswer: boolean | Failure = true;
 // A commit held under way until released, to see the view while it commits.
 let held: (() => void) | null = null;
 let holding = false;
+const projectHandlers: ((change: ProjectChange) => void)[] = [];
+const subscription = { unsubscribe() {} };
 
 const context = {
   applicationId: 'github.com/frontierengineer/application-git-provisioner',
   translate: (token: string) => (translations.en as Record<string, string>)[token] ?? token,
-  currentSurface: { id: 's', title: () => 'Laptop', type: 'workstation', language: () => 'en-US', display: () => null },
+  currentSurface: { id: 's', title: () => 'Laptop', type: 'workstation', language: () => 'en-US', inputs: () => ['pointer'] },
   surfacePreferences: { get: (_key: string, fallback?: unknown) => fallback ?? null, set: () => undefined, delete: () => undefined },
-  store: { watch: () => ({ unsubscribe() {} }) },
-  workers: { list: async () => ok([{ id: 'w1', title: () => 'Laptop', isConnected: () => true }]) },
-  lifecycle: { onFocus: () => ({ unsubscribe() {} }), onBlur: () => ({ unsubscribe() {} }), isFocused: () => false, onUnmount: () => ({ unsubscribe() {} }) },
+  workers: { list: async () => ok([{ id: 'w1', title: () => 'Laptop', isConnected: () => true }]), onChanged: () => subscription },
+  lifecycle: { onFocus: () => subscription, onBlur: () => subscription, isFocused: () => false, onUnmount: () => subscription },
   toasts: { show: async (toast: ToastInput) => { toasts.push(toast); return ok(undefined); } },
-  modals: { confirm: async () => ok(confirmAnswer) },
-  methods: {
-    call: async (_application: string, method: string, input: Record<string, unknown>) => {
-      calls.push({ method, input });
-      switch (method) {
-        case 'list-workspaces': return ok({ workspaces });
-        case 'workspace-status': return ok({ workspace: workspaces.find((entry) => entry.sessionId === input.sessionId), branch: input.sessionId === 'session-1' ? 'frontier/fix-login' : 'frontier/docs', upstream: input.sessionId === 'session-1' ? 'origin/frontier/fix-login' : null, ahead: 1, behind: 0, files: input.sessionId === 'session-1' ? files : [], lastCommit: null });
-        case 'workspace-log': return ok({ commits });
-        case 'workspace-diff': return ok({ diff: 'diff --git a/src/login.ts b/src/login.ts\n--- a/src/login.ts\n+++ b/src/login.ts\n@@ -1,2 +1,3 @@\n await page.click(login);\n+await page.waitForURL("/home");\n expect(user).toBe(1);\n', truncated: false });
-        case 'discard-changes': {
-          if (discarding !== null) return discarding;
-          files = files.filter((file) => !(input.paths as string[]).includes(file.path));
-          return ok({ discarded: 1 });
-        }
-        default: return { ok: false, unavailable: true, message: 'No such method.' };
-      }
+  modals: { confirm: async () => (typeof confirmAnswer === 'boolean' ? ok(confirmAnswer) : confirmAnswer) },
+  projects: {
+    list: async () => ok(structuredClone(projects)),
+    onChanged: (handler: (change: ProjectChange) => void) => {
+      projectHandlers.push(handler);
+      return subscription;
     },
-    subscribe: async (_application: string, method: string, input: Record<string, unknown>, handler: (message: unknown) => void) => {
-      calls.push({ method, input });
-      if (method !== 'commit-workspace') return { ok: false, unavailable: true, message: 'No such method.' };
-      setTimeout(() => {
-        handler({ state: 'started' });
-        handler({ state: 'step', step: 'Committing the changes' });
-        const finish = () => {
-          if (input.message === 'fail') {
-            handler({ state: 'failed', message: 'Git refused: the pre-commit hook failed. Put that right, then try again.' });
-            return;
-          }
-          const count = files.length;
-          files = [];
-          handler({ state: 'committed', commit: 'b'.repeat(40), files: count });
-        };
-        if (holding) held = finish;
-        else setTimeout(finish, 50);
-      }, 10);
-      return ok({ unsubscribe() {} });
+    changes: async (workspaceId: string) => {
+      calls.push({ method: 'changes', workspaceId });
+      return ok(structuredClone(changesOf(workspaceId)));
+    },
+    log: async (workspaceId: string) => {
+      calls.push({ method: 'log', workspaceId });
+      return ok(commits);
+    },
+    diff: async (workspaceId: string, path: string) => {
+      calls.push({ method: 'diff', workspaceId, input: path });
+      return ok({ diff: 'diff --git a/src/login.ts b/src/login.ts\n--- a/src/login.ts\n+++ b/src/login.ts\n@@ -1,2 +1,3 @@\n await page.click(login);\n+await page.waitForURL("/home");\n expect(user).toBe(1);\n', truncated: false, binary: false });
+    },
+    discard: async (workspaceId: string, paths: string[]) => {
+      calls.push({ method: 'discard', workspaceId, input: paths });
+      if (discarding === 'partly') {
+        files = files.filter((file) => file.path !== paths[0]);
+        return { ok: false, retriable: false, message: `unable to unlink ${paths[1] ?? ''}`, detail: { kind: 'partlyDiscarded', discarded: [paths[0]] } };
+      }
+      if (discarding !== null) return discarding;
+      const returned = files.filter((file) => paths.includes(file.path));
+      files = files.filter((file) => !paths.includes(file.path));
+      return ok({ discarded: returned.length });
+    },
+    commit: (workspaceId: string, input: { message: string; paths?: string[] }, onStep?: (step: string) => void) => {
+      calls.push({ method: 'commit', workspaceId, input });
+      return new Promise((resolve) => {
+        setTimeout(() => {
+          onStep?.('adding the changes');
+          onStep?.('running the pre-commit hook');
+          const finish = () => {
+            if (input.message === 'fail') return resolve({ ok: false, retriable: true, message: 'the pre-commit hook exited with 1' });
+            if (input.message === 'lost') return resolve({ ok: false, unavailable: true, message: 'the worker Laptop was lost before it answered' });
+            if (input.message === 'refused') return resolve({ ok: false, retriable: false, message: 'a commit message needs words', field: 'message' });
+            const committed = input.paths ?? files.flatMap((file) => (file.originalPath && file.kind === 'renamed' ? [file.path, file.originalPath] : [file.path]));
+            files = files.filter((file) => !committed.includes(file.path));
+            resolve(ok({ hash: 'b'.repeat(40), paths: committed }));
+          };
+          if (holding) held = finish;
+          else setTimeout(finish, 30);
+        }, 10);
+      });
     },
   },
 } as unknown as PanelContext;
@@ -73,16 +103,21 @@ const context = {
 Object.assign(window, {
   calls,
   toasts,
-  // As a Frontier older than toasts gives the context.
-  withoutToasts: () => Reflect.deleteProperty(context, 'toasts'),
-  setDiscarding: (answer: Failure | Unavailable | null) => (discarding = answer),
+  setDiscarding: (answer: Failure | Unavailable | 'partly' | null) => (discarding = answer),
+  setConfirm: (answer: boolean | Failure) => (confirmAnswer = answer),
   mountView: () => registration.panels.changes.mount(context),
   mountPanel: () => registration.panels['changes-compact'].mount(context),
-  setConfirm: (value: boolean) => (confirmAnswer = value),
+  // As a Frontier older than Projects gives the context.
+  mountWithoutProjects: () => registration.panels.changes.mount({ ...context, projects: undefined } as unknown as PanelContext),
   holdCommit: () => (holding = true),
   releaseCommit: () => {
     holding = false;
     held?.();
     held = null;
+  },
+  // A worktree made for a new session, told as Frontier tells it.
+  addWorktree: () => {
+    projects[0]!.workspaces.push({ id: 'wt-search', kind: 'worktree', directory: '/home/me/.frontier/worktrees/app/add-search', branch: 'add-search', sessionIds: ['session-3'], ...ready });
+    for (const handler of projectHandlers) handler({ id: 'p-app', kind: 'changed' });
   },
 });

@@ -1,48 +1,14 @@
 {
   "id": "github.com/frontierengineer/application-git-provisioner",
-  "title": "Git provisioner",
+  "title": "Changes",
   "color": "#e8590c",
-  "description": "Gives each session in a git repository a worktree and a branch of its own, keeps its uncommitted work when it releases its worktree, and shows what changed in each worktree to review, commit or discard.",
-  "worker": {
-    "workspaceProvisioner": {
-      "configuration": [
-        {
-          "type": "text",
-          "key": "base",
-          "label": "Base",
-          "description": "The branch or commit each session's work starts from. Empty means what the repository has checked out.",
-          "placeholder": "main"
-        },
-        {
-          "type": "text",
-          "key": "branchPrefix",
-          "label": "Branch prefix",
-          "description": "Put before the name of each session's work to make its branch.",
-          "default": "frontier/"
-        },
-        {
-          "type": "text",
-          "key": "poolDirectory",
-          "label": "Worktree directory",
-          "description": "Where the worktrees are kept, as an absolute path or starting with ~/. Empty means a .frontier-worktrees directory beside the repository."
-        }
-      ],
-      "provisioning": {
-        "active": "Making the workspace's worktrees",
-        "slow": "Checking the repository out once for each session that can work in it at once. A large repository takes a while."
-      },
-      "slots": {
-        "default": 8,
-        "note": "Each session gets a git worktree of its own. They are made now, and each takes the space of a checkout."
-      }
-    }
-  },
+  "description": "Shows what changed in each workspace of a project, to review file by file, commit or discard.",
   "surface": {
     "panels": [
       {
         "id": "changes",
         "title": "Changes",
-        "description": "What changed in each git worktree a session works in, beside the list of them, to review, commit or discard.",
+        "description": "What changed in each workspace of a project, beside the list of projects and their workspaces, to review, commit or discard.",
         "icon": [
           {
             "d": "M6 4v12M6 16a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM18 8a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM18 8c0 5-6 4-11.5 8",
@@ -56,7 +22,7 @@
       {
         "id": "changes-compact",
         "title": "Changes, one at a time",
-        "description": "The git worktrees sessions work in, then what changed in the one you choose.",
+        "description": "The projects and their workspaces, then what changed in the one you choose.",
         "icon": [
           {
             "d": "M6 4v12M6 16a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM18 8a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM18 8c0 5-6 4-11.5 8",
@@ -71,41 +37,7 @@
       {
         "id": "review-changes",
         "title": "Review changes",
-        "description": "Opens Changes in a target of the deck shown, or brings it forward where it is already open there. Changes shows what changed in each git worktree a session works in."
-      }
-    ]
-  },
-  "host": {
-    "methods": [
-      {
-        "id": "list-workspaces",
-        "title": "List git worktrees in use",
-        "description": "Every git worktree a session works in, of every git workspace. Input: none. Answers { workspaces: [{ sessionId, workName, branch, workerId, slotDirectory, repository, workspaceId, takenAt }] }, most recently taken first."
-      },
-      {
-        "id": "workspace-status",
-        "title": "Workspace status",
-        "description": "What changed in the git worktree a session works in. Input: sessionId (string). Answers { workspace, branch, upstream, ahead, behind, files: [{ path, originalPath, kind, staged }], lastCommit }, where kind is modified, added, deleted, renamed, copied, untracked, conflicted or type-changed, and lastCommit is how the last commit-workspace in it ended ({ state: committing, at }, { state: committed, at, commit, files } or { state: failed, at, message }), or null."
-      },
-      {
-        "id": "workspace-diff",
-        "title": "Workspace diff",
-        "description": "One file's changes in the git worktree a session works in, against its last commit, as a unified diff; an untracked file shows as wholly added. Input: sessionId and path (strings, the path relative to the worktree). Answers { diff, truncated, binary }, the diff cut at 400 KB, binary true when git shows no lines because the file is binary."
-      },
-      {
-        "id": "workspace-log",
-        "title": "Workspace log",
-        "description": "The latest commits of the branch a session works on, newest first. Input: sessionId (string), limit (number, default 30, at most 200). Answers { commits: [{ hash, shortHash, author, at, subject }] }."
-      },
-      {
-        "id": "commit-workspace",
-        "title": "Commit workspace",
-        "description": "Commits changes in the git worktree a session works in to its branch, untracked files included, with the worker's own git identity and hooks. Input: sessionId (string), message (string, required), paths (strings relative to the worktree; every change when left out). A subscription, since hooks can take a while: it publishes { state: started } at once, then { state: step, step } as it adds the changes, as it commits, and as each of the repository's hooks starts, then { state: committed, commit, files } or { state: failed, message }, and ends. The commit runs to its end if the subscriber leaves, and workspace-status reports how it ended as lastCommit."
-      },
-      {
-        "id": "discard-changes",
-        "title": "Discard changes",
-        "description": "Throws away the uncommitted changes to the given files in the git worktree a session works in, returning them to their last commit and deleting untracked ones. This cannot be undone. Input: sessionId (string), paths (strings relative to the worktree, required). Answers { discarded }."
+        "description": "Opens Changes in a target of the deck shown, or brings it forward where it is already open there. Changes shows what changed in each workspace of every project, to review, commit or discard."
       }
     ]
   }

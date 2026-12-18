@@ -60,13 +60,25 @@ test('every bundle implements exactly what the contributions declare', async () 
     assert.equal(singular in declaredHost, !!host && singular in host, `host ${singular}`);
   }
   assert.deepEqual(keys(host?.methods), ids(declaredHost.methods), 'host methods');
-  for (const singular of ['runtime', 'workspaceProvisioner', 'daemon'] as const) {
+  for (const singular of ['runtime', 'daemon', 'speechTranscriber', 'speechSynthesizer'] as const) {
     assert.equal(singular in declaredWorker, !!worker && singular in worker, `worker ${singular}`);
   }
   assert.deepEqual(keys(worker?.workloads), ids(declaredWorker.workloads), 'worker workloads');
   const actionIds = new Set(ids(declaredSurface.actions));
   for (const binding of declaredSurface.keybindings ?? []) assert.ok(actionIds.has(binding.actionId), `key binding ${binding.chord}`);
   for (const badge of declaredSurface.badges ?? []) assert.ok(actionIds.has(badge.actionId), `badge ${badge.id}`);
+});
+
+test('Changes is a surface alone, taking every version control step through Core and running git nowhere', () => {
+  assert.equal(contributions.worker, undefined, 'no worker contribution');
+  assert.equal(contributions.host, undefined, 'no host contribution');
+  for (const bundle of ['worker', 'host']) {
+    for (const extension of ['ts', 'tsx']) assert.equal(existsSync(join(root, `${bundle}.${extension}`)), false, `no ${bundle} bundle`);
+  }
+  for (const path of sources(root)) {
+    const code = readFileSync(path, 'utf8');
+    assert.doesNotMatch(code, /node:child_process|workers\.(execute|spawn)|command: 'git'/, `${path} runs nothing itself`);
+  }
 });
 
 function sources(directory: string): string[] {

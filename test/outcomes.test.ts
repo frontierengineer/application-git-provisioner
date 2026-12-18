@@ -1,0 +1,73 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { commitOutcome, discardOutcome, pathsOf } from '../src/outcomes.ts';
+import { text } from '../src/text.ts';
+import { parseDiff } from '../src/view/changes.ts';
+
+const translations = JSON.parse(readFileSync(new URL('../translations.json', import.meta.url), 'utf8')) as { en: Record<string, string> };
+const t = (token: string, values: Record<string, string | number> = {}) => text({ translate: (each) => translations.en[each] ?? each }, token, values);
+
+test('a renamed file is named with the path it came from, so the rename is committed or discarded whole', () => {
+  assert.deepEqual(pathsOf([
+    { path: 'src/login.ts', originalPath: null, kind: 'modified' },
+    { path: 'src/session.ts', originalPath: 'src/auth.ts', kind: 'renamed' },
+    { path: 'src/copy.ts', originalPath: 'src/login.ts', kind: 'copied' },
+  ]), ['src/login.ts', 'src/session.ts', 'src/auth.ts', 'src/copy.ts'], 'a copy leaves its original as it is, so only the copy is named');
+});
+
+test('a commit that succeeds says how many files it holds and its short hash', () => {
+  assert.deepEqual(commitOutcome(t, 'fix-login', { ok: true, value: { hash: 'b'.repeat(40), paths: ['a.ts'] } }), { toast: { text: 'Committed 1 changed file in fix-login, as bbbbbbb.', tone: 'success', priority: 'low' } });
+  assert.deepEqual(commitOutcome(t, 'fix-login', { ok: true, value: { hash: 'c'.repeat(40), paths: ['a.ts', 'b.ts'] } }), { toast: { text: 'Committed 2 changed files in fix-login, as ccccccc.', tone: 'success', priority: 'low' } });
+});
+
+test('a commit that failed stays, saying why, with try again only where trying again can help', () => {
+  assert.deepEqual(commitOutcome(t, 'fix-login', { ok: false, retriable: true, message: 'the pre-commit hook exited with 1' }), {
+    toast: { text: 'The commit in fix-login did not finish. The pre-commit hook exited with 1. Try again.', tone: 'danger', priority: 'high' },
+  }, 'a hook refusing, which can pass the next time, stays all the same: the person may have looked away while it ran');
+  assert.deepEqual(commitOutcome(t, 'fix-login', { ok: false, retriable: false, message: 'There is nothing to commit.' }), {
+    toast: { text: 'The commit in fix-login did not finish. There is nothing to commit.', tone: 'danger', priority: 'high' },
+  });
+  assert.deepEqual(commitOutcome(t, 'fix-login', { ok: false, retriable: false, message: 'src/gone.ts matches nothing', field: 'paths' }), {
+    toast: { text: 'The commit in fix-login did not finish. src/gone.ts matches nothing.', tone: 'danger', priority: 'high' },
+  });
+});
+
+test('a message refused is said by the message field, not in a toast', () => {
+  assert.deepEqual(commitOutcome(t, 'fix-login', { ok: false, retriable: false, message: 'the message is empty', field: 'message' }), { field: 'message', text: 'The message is empty.' });
+});
+
+test('a commit whose worker was lost before it answered is not called failed: what changed, read again, shows whether git made it', () => {
+  assert.deepEqual(commitOutcome(t, 'fix-login', { ok: false, unavailable: true, message: 'the worker Laptop was lost' }), {
+    toast: { text: 'Whether the commit in fix-login finished is not known. The worker Laptop was lost. What changed shows here as it is now, so look there before committing again.', tone: 'warning', priority: 'high' },
+  });
+});
+
+test('a discard says what it returned, or why it did not, and one cut short by git says how far it went', () => {
+  assert.deepEqual(discardOutcome(t, ['src/login.ts'], 1, { ok: true, value: { discarded: 1 } }), { text: 'Discarded the changes to src/login.ts.', tone: 'success', priority: 'low' });
+  assert.deepEqual(discardOutcome(t, ['a.ts', 'b.ts'], 2, { ok: true, value: { discarded: 2 } }), { text: 'Discarded the changes to 2 files.', tone: 'success', priority: 'low' });
+  assert.deepEqual(discardOutcome(t, ['src/login.ts'], 1, { ok: false, retriable: true, message: 'the index is locked' }), {
+    text: 'The changes to src/login.ts were not discarded. The index is locked. Try again.', tone: 'danger',
+  }, 'git refusing before returning any can be tried again, and leaves by itself');
+  assert.deepEqual(discardOutcome(t, ['a.ts', 'b.ts'], 2, { ok: false, retriable: false, message: 'b.ts matches nothing', field: 'paths' }), {
+    text: 'The changes to 2 files were not discarded. b.ts matches nothing.', tone: 'danger', priority: 'high',
+  });
+  assert.deepEqual(discardOutcome(t, ['a.ts', 'b.ts', 'c.ts'], 3, { ok: false, retriable: false, message: 'unable to unlink c.ts', detail: { kind: 'partlyDiscarded', discarded: ['a.ts', 'b.ts'] } }), {
+    text: 'Git stopped after discarding 2 of the 3 paths, and the rest keep their changes. Unable to unlink c.ts.', tone: 'danger', priority: 'high',
+  });
+  assert.deepEqual(discardOutcome(t, ['src/login.ts'], 1, { ok: false, unavailable: true, message: 'the worker Laptop is offline' }), {
+    text: 'The changes to src/login.ts were not discarded. The worker Laptop is offline.', tone: 'danger',
+  });
+});
+
+test("a diff is read from its first hunk, each line by its sign", () => {
+  const diff = 'diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1,2 +1,2 @@\n one\n-two\n+three\n\\ No newline at end of file\n';
+  assert.deepEqual(parseDiff(diff), [
+    { sign: '@', line: '@@ -1,2 +1,2 @@' },
+    { sign: ' ', line: ' one' },
+    { sign: '-', line: '-two' },
+    { sign: '+', line: '+three' },
+    { sign: 'h', line: '\\ No newline at end of file' },
+  ]);
+  assert.deepEqual(parseDiff('Binary files /dev/null and b/logo.png differ\n'), []);
+});
