@@ -16,7 +16,7 @@
     "changes.commit_one": "Commit 1 change",
     "changes.commit_section": "Commit",
     "changes.commit_unknown": "Whether the commit in {name} finished is not known.",
-    "changes.commit_unknown_after": "What changed shows here as it is now, so look there before committing again.",
+    "changes.commit_unknown_after": "What changed shows here as it is now.",
     "changes.committed": "Committed {count} changed files in {name}, as {hash}.",
     "changes.committed_one": "Committed 1 changed file in {name}, as {hash}.",
     "changes.committing": "Committing. The repository's hooks run first, so this can take a while.",
@@ -35,7 +35,6 @@
     "changes.discard_untracked": "This deletes {path}, which was never committed. It cannot be undone.",
     "changes.discarded": "Discarded the changes to {path}.",
     "changes.discarded_many": "Discarded the changes to {count} files.",
-    "changes.empty": "Add a project in Projects, and what changes in each of its workspaces shows here.",
     "changes.empty_heading": "No project yet",
     "changes.files": "Changed files ({count})",
     "changes.heading": "Changes",
@@ -47,13 +46,12 @@
     "changes.log_subject": "Subject",
     "changes.log_when": "When",
     "changes.message": "Commit message",
-    "changes.message_placeholder": "Say what changed and why",
-    "changes.message_required": "Write a commit message to commit.",
+    "changes.message_required": "No commit message is typed.",
     "changes.meta": "{project} on {worker}",
     "changes.no_diff": "No line changes, only the file's mode.",
     "changes.no_sessions": "None now",
     "changes.no_upstream": "Not pushed anywhere yet",
-    "changes.older_frontier": "This Frontier is older than Projects, so it has no workspace changes to show. Update Frontier to use Changes.",
+    "changes.older_frontier": "This Frontier is older than Projects, so it has no workspace changes to show.",
     "changes.one_change": "1 change",
     "changes.one_session": "1 session",
     "changes.order_name": "Name",
@@ -102,6 +100,6 @@
     "kind.renamed": "Renamed",
     "kind.type_changed": "Type changed",
     "kind.untracked": "New, not yet committed",
-    "toast.try_again": "Try again."
+    "toast.try_again": "Trying again can work."
   }
 }

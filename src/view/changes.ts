@@ -96,7 +96,6 @@ export class ChangesApp {
     this.context = context;
     this.layout = layout;
     this.selected = context.surfacePreferences.get<string | null>('selected', null);
-    this.message.placeholder = this.t('changes.message_placeholder');
     this.message.addEventListener('input', () => this.wantMessage(''));
     // Grouped by project at first, or by worker, or listed by name; the way
     // the person lists them, and the groups they shut, are kept for this
@@ -296,7 +295,6 @@ export class ChangesApp {
       fill(this.detail, h('frontier-empty', {},
         icon(...projectIcon),
         h('h2', {}, t('changes.empty_heading')),
-        h('p', {}, t('changes.empty')),
         h('button', { type: 'button', ...said(t('changes.check_again'), t('info.check_again')), onclick: () => void this.reload() }, t('changes.check_again')),
       ));
     } else if (entry) {

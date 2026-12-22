@@ -124,6 +124,8 @@ Object.assign(window, {
   setConfirm: (answer: boolean | Failure) => (confirmAnswer = answer),
   mountView: () => registration.panels.changes.mount(context),
   mountPanel: () => registration.panels['changes-compact'].mount(context),
+  // An installation with no Project yet.
+  mountWithNoProject: () => { projects.length = 0; registration.panels.changes.mount(context); },
   // As a Frontier older than Projects gives the context.
   mountWithoutProjects: () => registration.panels.changes.mount({ ...context, projects: undefined } as unknown as PanelContext),
   holdCommit: () => (holding = true),

@@ -53,7 +53,7 @@ test('a commit that succeeds says how many files it holds and its short hash', (
 
 test('a commit that failed stays, saying why, with try again only where trying again can help', () => {
   assert.deepEqual(commitOutcome(t, 'fix-login', { ok: false, retriable: true, message: 'the pre-commit hook exited with 1' }), {
-    toast: { text: 'The commit in fix-login did not finish. The pre-commit hook exited with 1. Try again.', tone: 'danger', priority: 'high' },
+    toast: { text: 'The commit in fix-login did not finish. The pre-commit hook exited with 1. Trying again can work.', tone: 'danger', priority: 'high' },
   }, 'a hook refusing, which can pass the next time, stays all the same: the person may have looked away while it ran');
   assert.deepEqual(commitOutcome(t, 'fix-login', { ok: false, retriable: false, message: 'There is nothing to commit.' }), {
     toast: { text: 'The commit in fix-login did not finish. There is nothing to commit.', tone: 'danger', priority: 'high' },
@@ -69,7 +69,7 @@ test('a message refused is said by the message field, not in a toast', () => {
 
 test('a commit whose worker was lost before it answered is not called failed: what changed, read again, shows whether git made it', () => {
   assert.deepEqual(commitOutcome(t, 'fix-login', { ok: false, unavailable: true, message: 'the worker Laptop was lost' }), {
-    toast: { text: 'Whether the commit in fix-login finished is not known. The worker Laptop was lost. What changed shows here as it is now, so look there before committing again.', tone: 'warning', priority: 'high' },
+    toast: { text: 'Whether the commit in fix-login finished is not known. The worker Laptop was lost. What changed shows here as it is now.', tone: 'warning', priority: 'high' },
   });
 });
 
@@ -77,7 +77,7 @@ test('a discard says what it returned, or why it did not, and one cut short by g
   assert.deepEqual(discardOutcome(t, ['src/login.ts'], { ok: true, value: { discarded: 1 } }), { text: 'Discarded the changes to src/login.ts.', tone: 'success', priority: 'low' });
   assert.deepEqual(discardOutcome(t, ['a.ts', 'b.ts'], { ok: true, value: { discarded: 2 } }), { text: 'Discarded the changes to 2 files.', tone: 'success', priority: 'low' });
   assert.deepEqual(discardOutcome(t, ['src/login.ts'], { ok: false, retriable: true, message: 'the index is locked' }), {
-    text: 'The changes to src/login.ts were not discarded. The index is locked. Try again.', tone: 'danger',
+    text: 'The changes to src/login.ts were not discarded. The index is locked. Trying again can work.', tone: 'danger',
   }, 'git refusing before returning any can be tried again, and leaves by itself');
   assert.deepEqual(discardOutcome(t, ['a.ts', 'b.ts'], { ok: false, retriable: false, message: 'b.ts matches nothing', field: 'paths' }), {
     text: 'The changes to 2 files were not discarded. b.ts matches nothing.', tone: 'danger', priority: 'high',

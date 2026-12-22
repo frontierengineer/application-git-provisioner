@@ -117,7 +117,7 @@ for (const mode of ['dark', 'light'] as const) {
     await page.evaluate('window.setConfirm(true)');
     const discard = () => page.getByRole('button', { name: 'Discard changes' }).first().click();
     await page.evaluate("window.setDiscarding({ ok: false, retriable: true, message: 'the index is locked' })");
-    assert.deepEqual(await toastOf(page, discard), { text: 'The changes to src/login.ts were not discarded. The index is locked. Try again.', tone: 'danger' }, 'one that can be tried again leaves by itself');
+    assert.deepEqual(await toastOf(page, discard), { text: 'The changes to src/login.ts were not discarded. The index is locked. Trying again can work.', tone: 'danger' }, 'one that can be tried again leaves by itself');
     await page.evaluate("window.setDiscarding({ ok: false, retriable: false, message: 'src/login.ts matches nothing', field: 'paths' })");
     assert.deepEqual(await toastOf(page, discard), { text: 'The changes to src/login.ts were not discarded. src/login.ts matches nothing.', tone: 'danger', priority: 'high' }, 'one where something has to change first stays');
     await page.evaluate('window.setDiscarding(null)');
@@ -128,11 +128,11 @@ for (const mode of ['dark', 'light'] as const) {
     await page.getByRole('checkbox', { name: 'Choose test/login.test.ts' }).uncheck();
     assert.equal(await page.getByRole('button', { name: 'Commit 1 of 2 changes' }).count(), 1, 'a file left out is not committed');
     assert.equal(await page.evaluate<boolean>("document.querySelector('[aria-label=\"Choose every file\"]').indeterminate"), true);
-    const missing = page.getByText('Write a commit message to commit.');
+    const missing = page.getByText('No commit message is typed.');
     assert.equal(await missing.count(), 0);
     await page.getByRole('button', { name: 'Commit 1 of 2 changes' }).click();
     await missing.waitFor();
-    assert.equal(await page.evaluate<string>("document.activeElement.name + ' ' + document.activeElement.getAttribute('aria-invalid') + ' ' + document.activeElement.closest('label').querySelector('small').textContent"), 'message true Write a commit message to commit.', 'a missing message is said by its field, which takes the focus');
+    assert.equal(await page.evaluate<string>("document.activeElement.name + ' ' + document.activeElement.getAttribute('aria-invalid') + ' ' + document.activeElement.closest('label').querySelector('small').textContent"), 'message true No commit message is typed.', 'a missing message is said by its field, which takes the focus');
     if (shots) await page.screenshot({ path: join(shots, `changes-message-missing-${mode}.png`) });
     assert.deepEqual(await undescribed(page), [], 'a commit refused: every control says what it does');
     await page.getByLabel('Commit message').fill('fail');
@@ -143,7 +143,7 @@ for (const mode of ['dark', 'light'] as const) {
     assert.equal(await page.getByRole('button', { name: 'Discard chosen' }).isDisabled(), true, 'nothing is discarded while a commit runs');
     if (shots) await page.screenshot({ path: join(shots, `changes-committing-${mode}.png`) });
     assert.deepEqual(await undescribed(page), [], 'committing: every control says what it does');
-    assert.deepEqual(await toastOf(page, () => page.evaluate('window.releaseCommit()')), { text: 'The commit in fix-login did not finish. The pre-commit hook exited with 1. Try again.', tone: 'danger', priority: 'high' }, 'a commit that failed stays, as the person may have looked away');
+    assert.deepEqual(await toastOf(page, () => page.evaluate('window.releaseCommit()')), { text: 'The commit in fix-login did not finish. The pre-commit hook exited with 1. Trying again can work.', tone: 'danger', priority: 'high' }, 'a commit that failed stays, as the person may have looked away');
     assert.deepEqual((await callsOf(page, 'commit')).pop(), { method: 'commit', workspaceId: 'wt-login', input: { message: 'fail', paths: ['src/session.ts'] } }, 'the chosen rename is named by its path alone');
 
     await page.getByLabel('Commit message').fill('Rename the auth module to session');
@@ -218,7 +218,7 @@ test('a commit refused for its message is said by the field, one whose worker wa
 
   await page.getByLabel('Commit message').fill('lost');
   assert.deepEqual(await toastOf(page, () => page.getByRole('button', { name: 'Commit 3 changes' }).click()), {
-    text: 'Whether the commit in fix-login finished is not known. The worker Laptop was lost before it answered. What changed shows here as it is now, so look there before committing again.', tone: 'warning', priority: 'high',
+    text: 'Whether the commit in fix-login finished is not known. The worker Laptop was lost before it answered. What changed shows here as it is now.', tone: 'warning', priority: 'high',
   });
   assert.equal(await page.getByText('Changed files (3)').count(), 1);
 
@@ -262,7 +262,16 @@ test('a worktree made for a new session shows as Frontier tells of it, and a wor
   assert.equal(await page.locator('[role="status"]').first().textContent(), 'Its worker Laptop was removed.', "else its project's");
 });
 
+test('with no project yet Changes is an icon, a heading and Check again, with no line, and the commit message holds no placeholder', { skip }, async () => {
+  const filled = await open('light', { width: 1280, height: 860 }, 'window.mountView()');
+  await filled.getByRole('heading', { name: 'Own checkout, on main' }).waitFor();
+  assert.deepEqual(await filled.evaluate("[...document.querySelectorAll('[placeholder]')].map((each) => each.getAttribute('placeholder'))"), [], 'no field tells what to type');
+  const page = await open('light', { width: 1280, height: 860 }, 'window.mountWithNoProject()');
+  await page.getByRole('heading', { name: 'No project yet' }).waitFor();
+  assert.deepEqual(await page.evaluate("(() => { const empty = document.querySelector('frontier-empty'); return [empty.querySelectorAll('svg').length, [...empty.querySelectorAll('p')].map((each) => each.textContent), [...empty.querySelectorAll('button')].map((each) => each.textContent)]; })()"), [1, [], ['Check again']]);
+});
+
 test('on a Frontier older than Projects the panel says so in place of the view', { skip }, async () => {
   const page = await open('light', { width: 1280, height: 860 }, 'window.answer = window.mountWithoutProjects()');
-  assert.deepEqual(await page.evaluate('window.answer'), { ok: false, unavailable: true, message: 'This Frontier is older than Projects, so it has no workspace changes to show. Update Frontier to use Changes.' });
+  assert.deepEqual(await page.evaluate('window.answer'), { ok: false, unavailable: true, message: 'This Frontier is older than Projects, so it has no workspace changes to show.' });
 });
