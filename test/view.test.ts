@@ -11,7 +11,7 @@ const playwrightEntry = join(frontier, 'node_modules', 'playwright', 'index.mjs'
 const esbuildEntry = join(frontier, 'node_modules', 'esbuild', 'lib', 'main.js');
 const available = existsSync(playwrightEntry) && existsSync(esbuildEntry);
 
-type Locator = { textContent(): Promise<string | null>; click(): Promise<void>; fill(value: string): Promise<void>; waitFor(): Promise<void>; count(): Promise<number>; first(): Locator; isDisabled(): Promise<boolean>; isChecked(): Promise<boolean>; uncheck(): Promise<void>; getByRole(role: string, options?: Record<string, unknown>): Locator };
+type Locator = { textContent(): Promise<string | null>; click(): Promise<void>; fill(value: string): Promise<void>; waitFor(): Promise<void>; count(): Promise<number>; first(): Locator; isDisabled(): Promise<boolean>; isChecked(): Promise<boolean>; uncheck(): Promise<void>; isVisible(): Promise<boolean>; selectOption(value: string): Promise<unknown>; locator(selector: string): Locator; getByRole(role: string, options?: Record<string, unknown>): Locator };
 type Page = {
   setContent(html: string): Promise<void>;
   addScriptTag(options: { content: string }): Promise<unknown>;
@@ -21,6 +21,7 @@ type Page = {
   getByText(text: string, options?: Record<string, unknown>): Locator;
   getByLabel(text: string, options?: Record<string, unknown>): Locator;
   screenshot(options: { path: string }): Promise<unknown>;
+  waitForFunction(code: string): Promise<unknown>;
 };
 
 // Frontier's one check that every control shown says what it does in data-info, run in the page.
@@ -74,23 +75,25 @@ const skip = available ? false : 'Playwright or esbuild is not in the Frontier c
 
 type Call = { method: string; workspaceId: string; input?: unknown };
 const callsOf = async (page: Page, method: string): Promise<Call[]> => (await page.evaluate<Call[]>('window.calls')).filter((call) => call.method === method);
-const badges = (page: Page): Promise<string[]> => page.evaluate<string[]>("[...document.querySelectorAll('frontier-tree li .count')].map((element) => element.textContent)");
+const badges = (page: Page): Promise<string[]> => page.evaluate<string[]>("[...document.querySelectorAll('frontier-list [data-part=\\'row\\'] frontier-badge')].map((element) => element.textContent)");
+const workspace = (page: Page, id: string): Locator => page.locator(`frontier-list [data-part="row"][data-key="${id}"]`);
 
 for (const mode of ['dark', 'light'] as const) {
   test(`Changes lists every project's workspaces, shows a file's diff, discards after confirming, and commits all or the chosen files (${mode})`, { skip }, async () => {
     const page = await open(mode, { width: 1280, height: 860 }, 'window.mountView()');
     await page.getByRole('heading', { name: 'Own checkout, on main' }).waitFor();
-    assert.deepEqual(await badges(page), ['0 changes', '3 changes', 'Being made', 'Not ready'], 'each workspace says how many changes it has, or why it cannot say');
+    assert.deepEqual(await badges(page), ['3 changes', '0 changes', 'Being made', 'Not ready'], 'each workspace, by name under its project, says how many changes it has, or why it cannot say');
     assert.deepEqual((await callsOf(page, 'changes')).map((call) => call.workspaceId).sort(), ['c-app', 'wt-login'], 'a workspace being made, or of a project that is gone, is not asked');
-    assert.equal(await page.evaluate<string>("document.querySelector('frontier-tree').getAttribute('selected')"), 'w:c-app', "the first workspace is shown: the first project's own checkout");
+    assert.equal(await page.evaluate<string>("document.querySelector('frontier-list').getAttribute('selected')"), 'c-app', "the first workspace is shown: the first project's own checkout");
     assert.equal(await page.getByText('Tracks origin/main: 0 ahead, 2 behind').count(), 1);
     assert.deepEqual(await undescribed(page), [], 'a clean checkout shown: every control says what it does');
 
-    await page.locator('frontier-tree li[data-key="w:wt-login"] > .entry').click();
+    await workspace(page, 'wt-login').click();
     await page.getByRole('heading', { name: 'fix-login' }).waitFor();
-    assert.equal(await page.evaluate<string>("document.querySelector('frontier-tree').getAttribute('selected')"), 'w:wt-login');
+    assert.equal(await page.evaluate<string>("document.querySelector('frontier-list').getAttribute('selected')"), 'wt-login');
     assert.equal(await page.getByText('Changed files (3)').count(), 1);
     assert.equal(await page.getByRole('button', { name: 'Commit 3 changes' }).count(), 1, 'every file is chosen at first');
+    assert.equal(await page.locator('summary', { hasText: 'src/login.ts' }).count(), 1, 'a file staged and changed again is one file');
     assert.deepEqual(await undescribed(page), [], 'a worktree shown: every control says what it does');
     await page.locator('summary', { hasText: 'login.ts' }).first().click();
     await page.locator('.diff [data-sign="+"]').first().waitFor();
@@ -157,7 +160,7 @@ for (const mode of ['dark', 'light'] as const) {
 
   test(`Changes one at a time lists the projects' workspaces, then shows one with a way back (${mode})`, { skip }, async () => {
     const page = await open(mode, { width: 390, height: 844 }, 'window.mountPanel()');
-    await page.locator('frontier-tree li').first().waitFor();
+    await page.locator('frontier-list [data-part="row"]').first().waitFor();
     if (shots) await page.screenshot({ path: join(shots, `changes-compact-list-${mode}.png`) });
     assert.deepEqual(await undescribed(page), [], 'the compact list: every control says what it does');
     await page.getByText('fix-login').first().click();
@@ -165,13 +168,47 @@ for (const mode of ['dark', 'light'] as const) {
     if (shots) await page.screenshot({ path: join(shots, `changes-compact-workspace-${mode}.png`) });
     assert.deepEqual(await undescribed(page), [], 'the compact workspace: every control says what it does');
     await page.getByRole('button', { name: 'Back to workspaces' }).click();
-    await page.locator('frontier-tree li').first().waitFor();
+    await page.locator('frontier-list [data-part="row"]').first().waitFor();
   });
 }
 
+test('the workspaces are grouped by project, a project shuts by its heading, and the person may group them by worker or list them by name instead, both kept for the Surface', { skip }, async () => {
+  const page = await open('light', { width: 1280, height: 860 }, 'window.mountView()');
+  await page.getByRole('heading', { name: 'Own checkout, on main' }).waitFor();
+  const tree = page.getByRole('tree', { name: 'Projects and their workspaces' });
+  assert.deepEqual(await page.evaluate<string[]>("[...document.querySelectorAll('frontier-list [data-part=\\'group-label\\']')].map((label) => label.textContent)"), ['app', 'notes'], 'a heading for each project');
+  assert.equal(await tree.getByRole('treeitem', { name: 'app', expanded: true }).count(), 1);
+  await page.locator('frontier-list [data-group="p-app"] > [data-part="group-label"]').click();
+  await tree.getByRole('treeitem', { name: 'app', expanded: false }).waitFor();
+  assert.equal(await workspace(page, 'wt-login').isVisible(), false, "a shut project's workspaces are hidden");
+  if (shots) await page.screenshot({ path: join(shots, 'changes-shut.png') });
+  assert.deepEqual(await undescribed(page), [], 'a project shut: every control says what it does');
+  await page.getByRole('combobox', { name: 'List by' }).selectOption('worker');
+  await page.locator('frontier-list [data-group="w1"]').waitFor();
+  assert.deepEqual(await page.evaluate<string[]>("[...document.querySelectorAll('frontier-list [data-part=\\'group-label\\']')].map((label) => label.textContent)"), ['Laptop'], 'a heading for each worker');
+  assert.equal(await workspace(page, 'wt-login').locator('[data-part="detail"]').textContent(), 'app', "by worker each workspace says its project");
+  assert.equal(await page.evaluate<string>("document.querySelector('frontier-list [data-group=\\'w1\\']').dataset.info"), 'Shows or hides the workspaces of every project on this worker.', "a worker's heading says what pressing it does");
+  if (shots) await page.screenshot({ path: join(shots, 'changes-by-worker.png') });
+  const preferences = await page.evaluate<Record<string, unknown>>('window.preferences()');
+  assert.deepEqual([preferences.order, preferences.collapsed], ['worker', 'p-app'], 'kept for the Surface');
+  await page.getByRole('combobox', { name: 'List by' }).selectOption('name');
+  const byName = page.getByRole('listbox', { name: 'Projects and their workspaces' });
+  await byName.waitFor();
+  const named = await page.evaluate<string[][]>("[...document.querySelectorAll('frontier-list [data-part=\\'row\\']')].map((row) => [row.querySelector('[data-part=\\'title\\']').textContent, row.querySelector('[data-part=\\'detail\\']')?.textContent ?? ''])");
+  assert.deepEqual(named, [['fix-login', 'app'], ['Own checkout', 'notes'], ['Own checkout, on main', 'app'], ['write-docs', 'app']], 'by name every workspace is listed A to Z, each saying its project');
+  assert.equal(await byName.getByRole('option').count(), 4, 'by name the list has no groups, so it is a list box of options');
+  assert.equal((await page.evaluate<Record<string, unknown>>('window.preferences()')).order, 'name');
+
+  const again = await open('light', { width: 1280, height: 860 }, "window.setPreference('order', 'project'); window.setPreference('collapsed', 'p-notes'); window.mountView()");
+  await again.getByRole('heading', { name: 'Own checkout, on main' }).waitFor();
+  const kept = again.getByRole('tree', { name: 'Projects and their workspaces' });
+  await kept.getByRole('treeitem', { name: 'notes', expanded: false }).waitFor();
+  assert.equal(await kept.getByRole('treeitem', { name: 'app', expanded: true }).count(), 1, 'a Surface opens Changes listed and shut as it was left');
+});
+
 test('a commit refused for its message is said by the field, one whose worker was lost is not called failed, and a discard git cut short says how far it went', { skip }, async () => {
   const page = await open('light', { width: 1280, height: 860 }, 'window.mountView()');
-  await page.locator('frontier-tree li[data-key="w:wt-login"] > .entry').click();
+  await workspace(page, 'wt-login').click();
   await page.getByRole('heading', { name: 'fix-login' }).waitFor();
 
   await page.getByLabel('Commit message').fill('refused');
@@ -204,15 +241,25 @@ test('a worktree made for a new session shows as Frontier tells of it, and a wor
   const page = await open('light', { width: 1280, height: 860 }, 'window.mountView()');
   await page.getByRole('heading', { name: 'Own checkout, on main' }).waitFor();
   await page.evaluate('window.addWorktree()');
-  await page.locator('frontier-tree li[data-key="w:wt-search"]').waitFor();
-  assert.deepEqual(await badges(page), ['0 changes', '3 changes', 'Being made', '0 changes', 'Not ready']);
+  await workspace(page, 'wt-search').waitFor();
+  assert.deepEqual(await badges(page), ['0 changes', '3 changes', '0 changes', 'Being made', 'Not ready']);
 
-  await page.locator('frontier-tree li[data-key="w:c-notes"] > .entry').click();
+  await workspace(page, 'c-notes').click();
   await page.getByRole('heading', { name: 'Own checkout', exact: true }).waitFor();
   assert.equal(await page.locator('[role="status"]').first().textContent(), 'Its directory /home/me/notes is gone from Laptop.');
   assert.equal(await page.getByLabel('Commit message').count(), 0, 'there is nothing to commit in it');
   assert.deepEqual(await undescribed(page), [], 'a workspace that cannot be worked in: every control says what it does');
   if (shots) await page.screenshot({ path: join(shots, 'changes-gone.png') });
+
+  await page.evaluate('window.loseWorker()');
+  await page.waitForFunction("[...document.querySelectorAll('frontier-list [data-part=\\'row\\'] frontier-badge')].filter((badge) => badge.textContent === 'Not ready').length === 4");
+  assert.deepEqual(await badges(page), ['Not ready', 'Not ready', 'Not ready', 'Being made', 'Not ready'], "a workspace with no problem of its own is not ready once its project's worker is removed, and one being made still says so");
+  await workspace(page, 'wt-docs').click();
+  await page.getByRole('heading', { name: 'write-docs' }).waitFor();
+  assert.equal(await page.locator('[role="status"]').first().textContent(), 'It is being made.', "a workspace's own problem is the reason it gives");
+  await workspace(page, 'wt-login').click();
+  await page.getByRole('heading', { name: 'fix-login' }).waitFor();
+  assert.equal(await page.locator('[role="status"]').first().textContent(), 'Its worker Laptop was removed.', "else its project's");
 });
 
 test('on a Frontier older than Projects the panel says so in place of the view', { skip }, async () => {

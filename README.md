@@ -13,12 +13,16 @@ project's worktrees itself, and the Application kept its id and repository.
 ## What it does
 
 Two panels a person places in a deck list every project, each with its
-workspaces under it: its own checkout first, then its worktrees, as Frontier
-reads them. Each workspace says how many changes it has, or why it cannot say:
-being made or removed, its project gone from its worker, or its worker out of
-reach. For the chosen one it shows its branch and where it tracks, how many
-sessions work in it, each changed file with its diff, a renamed file's against
-the file it came from, and the latest commits.
+workspaces under it by name: its own checkout and its worktrees, as Frontier
+reads them. A person shuts a project by its heading, or groups the workspaces
+by worker or lists them all by name instead, and the panel keeps both for
+their Surface. Each workspace says how many changed files it has, a file
+staged and changed again counting once, or why it cannot say: being made or
+removed, not ready for a problem of its own or of its project, such as its
+directory or its worker gone, or its worker out of reach; the chosen one
+says the problem in words. For the chosen one it shows its branch and where
+it tracks, how many sessions work in it, each changed file with its diff, a
+renamed file's against the file it came from, and the latest commits.
 
 - **Commit**: every changed file is chosen at first, and a person leaves files
   out by their boxes, writes a message and commits. With every file chosen it
@@ -48,7 +52,8 @@ host bundle and no methods of its own; an agent or another Application reads,
 commits and discards a workspace's changes through Frontier itself.
 
 Changes is plain HTML and `frontier-*` elements, drawn by Frontier's Design
-System in the person's own appearance. The wide panel needs a pointer and at
+System in the person's own appearance; its workspaces are a `frontier-list`,
+grouped and listed as every Application's lists are. The wide panel needs a pointer and at
 least 640 by 360 pixels, and shows the list beside the chosen workspace; the
 one-at-a-time panel fits 320 by 320 and works by touch, showing the list, then
 one workspace. The **Review changes** action opens Changes in a target of the

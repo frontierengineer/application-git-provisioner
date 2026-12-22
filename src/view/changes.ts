@@ -1,10 +1,9 @@
 import type { PanelContext, PanelMountAnswer, Project, ProjectWorkspace, Result, WorkspaceChanges, WorkspaceCommit, WorkspaceFileChange } from '../../../application';
-import { commitOutcome, discardOutcome, discardQuestion, pathsOf } from '../outcomes.ts';
+import { commitOutcome, discardOutcome, discardQuestion, filesOf, pathsOf } from '../outcomes.ts';
 import { sentence, text } from '../text.ts';
 import { fill, h, icon, style } from './dom.ts';
 import { css } from './styles.ts';
 
-const branchIcon = ['M6 4v12', 'M6 16a2 2 0 1 0 0 4 2 2 0 0 0 0-4z', 'M18 8a2 2 0 1 0 0-4 2 2 0 0 0 0 4z', 'M18 8c0 5-6 4-11.5 8'];
 const projectIcon = ['M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z'];
 const refreshIcon = ['M21 12a9 9 0 1 1-3-6.7L21 8', 'M21 3v5h-5'];
 const backIcon = ['m15 18-6-6 6-6'];
@@ -14,9 +13,18 @@ const kindTones: Record<Kind, string> = { modified: 'info', added: 'success', de
 // What a control says it does, for the info bar: its name first, then one sentence.
 const said = (title: string, description: string): Record<string, string> => ({ 'data-info-title': title, 'data-info': description });
 
-// A tree item's key: a project's and a workspace's never meet, whatever their ids.
-const projectKey = (id: string): string => `p:${id}`;
-const workspaceKey = (id: string): string => `w:${id}`;
+// The Design System's frontier-list as this view holds it: its interface
+// gives these shapes, which an Application copies into its own code.
+interface ListOrder { readonly name: string; readonly title: string; readonly by: 'group' | 'newest' | 'alphabetical'; readonly none?: string; readonly info?: string }
+interface ListItem {
+  readonly key: string;
+  readonly title: string;
+  readonly detail?: string;
+  readonly badge?: { readonly text: string; readonly tone?: string; readonly state?: string };
+  readonly info: string;
+  readonly values: Readonly<Record<string, { readonly key: string; readonly title: string } | number | string | null>>;
+}
+type FrontierList = HTMLElement & { orders: readonly ListOrder[]; items: readonly ListItem[] };
 
 export function parseDiff(diff: string): { sign: '+' | '-' | '@' | 'h' | ' '; line: string }[] {
   const lines = diff.split('\n');
@@ -72,13 +80,12 @@ export class ChangesApp {
   // The chosen workspace's files left out of a commit or a discard; every
   // other file, a new one included, is chosen.
   private readonly excluded = new Set<string>();
-  private readonly collapsed = new Set<string>();
   private choice: Choice | null = null;
   private drawn = '';
   private loading = false;
   private reloadAgain = false;
   private readonly root: HTMLElement;
-  private readonly tree: HTMLElement;
+  private readonly list: FrontierList;
   private readonly nav: HTMLElement;
   private readonly detail = h('main', {});
   private readonly message = h('textarea', { name: 'message', rows: '3', 'aria-describedby': 'message-missing' });
@@ -91,18 +98,35 @@ export class ChangesApp {
     this.selected = context.surfacePreferences.get<string | null>('selected', null);
     this.message.placeholder = this.t('changes.message_placeholder');
     this.message.addEventListener('input', () => this.wantMessage(''));
-    this.tree = h('frontier-tree', { label: this.t('changes.workspaces') });
-    // A project is opened and closed, never chosen: only a workspace is shown.
-    this.tree.addEventListener('frontier-select', (event) => {
-      const key = (event as CustomEvent<{ keys: string[] }>).detail.keys[0] ?? '';
-      const id = key.startsWith('w:') ? key.slice(2) : null;
-      if (id !== null && id !== this.selected) this.select(id);
-      else this.tree.setAttribute('selected', this.selected === null ? '' : workspaceKey(this.selected));
+    // Grouped by project at first, or by worker, or listed by name; the way
+    // the person lists them, and the groups they shut, are kept for this
+    // Surface.
+    const order = context.surfacePreferences.get<string | null>('order', null);
+    const collapsed = context.surfacePreferences.get<string | null>('collapsed', null);
+    this.list = h('frontier-list', {
+      label: this.t('changes.workspaces'),
+      order: order ?? undefined,
+      collapsed: collapsed ?? undefined,
+      'order-label': this.t('changes.list_by'),
+      'order-info': this.t('info.list_by'),
+    }) as FrontierList;
+    this.list.orders = [
+      { name: 'project', title: this.t('changes.order_project'), by: 'group', info: this.t('info.project') },
+      { name: 'worker', title: this.t('changes.order_worker'), by: 'group', info: this.t('info.worker') },
+      { name: 'name', title: this.t('changes.order_name'), by: 'alphabetical' },
+    ];
+    this.list.addEventListener('frontier-select', (event) => {
+      const id = (event as CustomEvent<{ key: string }>).detail.key;
+      if (id !== this.selected) this.select(id);
     });
-    this.tree.addEventListener('frontier-toggle', (event) => {
+    this.list.addEventListener('frontier-order', (event) => {
+      context.surfacePreferences.set('order', (event as CustomEvent<{ order: string }>).detail.order);
+      this.draw(true);
+    });
+    this.list.addEventListener('frontier-toggle', (event) => {
       const { key, expanded } = (event as CustomEvent<{ key: string; expanded: boolean }>).detail;
-      if (expanded) this.collapsed.delete(key);
-      else this.collapsed.add(key);
+      const shut = (this.list.getAttribute('collapsed') ?? '').split(' ').filter((each) => each !== '' && each !== key);
+      context.surfacePreferences.set('collapsed', (expanded ? shut : [...shut, key]).join(' '));
     });
     this.nav = h('nav', { class: 'workspaces', 'aria-label': this.t('changes.workspaces'), 'data-size': '300px', 'data-min': '220px', 'data-max': '480px' },
       h('frontier-stack', { fill: true, gap: '0' },
@@ -111,7 +135,7 @@ export class ChangesApp {
           h('frontier-spacer'),
           h('button', { type: 'button', 'data-variant': 'ghost', 'data-size': 'small', 'aria-label': this.t('changes.refresh'), ...said(this.t('changes.refresh'), this.t('info.refresh')), onclick: () => void this.reload() }, icon(...refreshIcon)),
         ),
-        h('frontier-scroll', {}, h('frontier-stack', { padding: '2', gap: '2' }, this.tree)),
+        h('frontier-scroll', {}, h('frontier-stack', { padding: '2', gap: '2' }, this.list)),
       ),
     );
     this.root = layout === 'wide'
@@ -172,7 +196,7 @@ export class ChangesApp {
     if (workers.ok) for (const worker of workers.value) this.workerTitles.set(worker.id, worker.title());
     const entries = this.entries();
     // A workspace that cannot be worked in now says why without being asked.
-    const readable = entries.filter(({ project, workspace }) => (project.problem ?? workspace.problem) === null);
+    const readable = entries.filter((entry) => this.problemOf(entry) === null);
     this.reads = new Map(await Promise.all(readable.map(async ({ workspace }) => [workspace.id, await this.context.projects.changes(workspace.id)] as const)));
     if (this.selected !== null && !entries.some(({ workspace }) => workspace.id === this.selected)) this.selected = null;
     if (this.selected === null && this.layout === 'wide') this.selected = entries[0]?.workspace.id ?? null;
@@ -214,17 +238,39 @@ export class ChangesApp {
     return branch ? this.t('changes.checkout_on', { branch }) : this.t('changes.checkout');
   }
 
-  private badgeOf({ project, workspace }: Entry): HTMLElement {
+  // Why a workspace cannot be worked in now: its own problem, else its
+  // project's, which alone tells of the project's worker removed.
+  private problemOf({ project, workspace }: Entry): string | null {
+    return workspace.problem ?? project.problem;
+  }
+
+  // How many changes a workspace has, or why it cannot say; its state
+  // names which, for the view's tests.
+  private badgeOf({ project, workspace }: Entry): NonNullable<ListItem['badge']> {
     const t = this.t;
-    const badge = (tone: string, said: string) => h('frontier-badge', { class: 'count', 'data-tone': tone }, said);
-    if (project.problem !== null || workspace.problem !== null) {
-      return badge('muted', t(workspace.state === 'making' ? 'changes.state_making' : workspace.state === 'removing' ? 'changes.state_removing' : 'changes.state_problem'));
+    if (this.problemOf({ project, workspace }) !== null) {
+      const state = workspace.state === 'making' || workspace.state === 'removing' ? workspace.state : 'problem';
+      return { text: t(`changes.state_${state}`), tone: 'muted', state };
     }
     const read = this.reads.get(workspace.id);
-    if (read === undefined) return badge('muted', t('changes.unknown'));
-    if (!read.ok) return read.unavailable ? badge('muted', t('changes.unavailable')) : badge('danger', t('changes.unknown'));
-    const count = read.value.changes.length;
-    return badge(count > 0 ? 'warning' : 'muted', t(count === 1 ? 'changes.one_change' : 'changes.count', { count }));
+    if (read === undefined) return { text: t('changes.unknown'), tone: 'muted', state: 'unread' };
+    if (!read.ok) return read.unavailable ? { text: t('changes.unavailable'), tone: 'muted', state: 'unavailable' } : { text: t('changes.unknown'), tone: 'danger', state: 'refused' };
+    const count = filesOf(read.value.changes).length;
+    return { text: t(count === 1 ? 'changes.one_change' : 'changes.count', { count }), tone: count > 0 ? 'warning' : 'muted', state: count > 0 ? 'changed' : 'clean' };
+  }
+
+  // Each workspace as the list shows it, saying its project where it is not
+  // under its project's heading.
+  private itemOf({ project, workspace }: Entry, underProject: boolean): ListItem {
+    const name = this.nameOf(workspace);
+    return {
+      key: workspace.id,
+      title: name,
+      ...(underProject ? {} : { detail: project.name }),
+      badge: this.badgeOf({ project, workspace }),
+      info: this.t('info.workspace'),
+      values: { project: { key: project.id, title: project.name }, worker: { key: project.workerId, title: this.workerOf(project) }, name },
+    };
   }
 
   // Redraws only when what is shown changed, so a background refresh keeps
@@ -234,22 +280,9 @@ export class ChangesApp {
     if (!force && shown === this.drawn) return;
     this.drawn = shown;
     const t = this.t;
-    this.tree.setAttribute('selected', this.selected === null ? '' : workspaceKey(this.selected));
-    this.tree.setAttribute('expanded', this.projects.map((project) => projectKey(project.id)).filter((key) => !this.collapsed.has(key)).join(' '));
-    fill(this.tree, h('ul', {}, ...this.projects.map((project) => h('li', { 'data-key': projectKey(project.id), ...said(project.name, t('info.project')) },
-      h('span', { class: 'entry', title: project.problem ?? t('changes.project_where', { directory: project.directory, worker: this.workerOf(project) }) },
-        icon(...projectIcon),
-        h('span', { class: 'entry-title' }, project.name),
-        project.problem !== null ? h('frontier-badge', { 'data-tone': 'danger' }, t('changes.state_problem')) : null,
-      ),
-      h('ul', {}, ...project.workspaces.map((workspace) => h('li', { 'data-key': workspaceKey(workspace.id), ...said(this.nameOf(workspace), t('info.workspace')) },
-        h('span', { class: 'entry', title: project.problem ?? workspace.problem ?? workspace.directory },
-          icon(...branchIcon),
-          h('span', { class: 'entry-title' }, this.nameOf(workspace)),
-          this.badgeOf({ project, workspace }),
-        ),
-      ))),
-    ))));
+    const underProject = !['worker', 'name'].includes(this.list.getAttribute('order') ?? '');
+    this.list.setAttribute('selected', this.selected ?? '');
+    this.list.items = this.entries().map((entry) => this.itemOf(entry, underProject));
     const entry = this.entries().find(({ workspace }) => workspace.id === this.selected) ?? null;
     this.choice = null;
     if (this.loadProblem !== '' && this.projects.length === 0) {
@@ -275,10 +308,10 @@ export class ChangesApp {
   private drawWorkspace(entry: Entry): void {
     const t = this.t;
     const { project, workspace } = entry;
-    const problem = project.problem ?? workspace.problem;
+    const problem = this.problemOf(entry);
     const read = problem === null ? this.reads.get(workspace.id) ?? null : null;
     const changes = read?.ok ? read.value : null;
-    const files = changes?.changes ?? [];
+    const files = filesOf(changes?.changes ?? []);
     const committing = this.committing.get(workspace.id) ?? null;
     const busy = committing !== null;
     const name = this.nameOf(workspace);
@@ -338,7 +371,7 @@ export class ChangesApp {
               h('frontier-spacer'),
               files.length > 0 ? discardChosen : null,
             ),
-            ...files.map((file) => this.fileElement(entry, file, files.filter((each) => each.path === file.path), busy)),
+            ...files.map((file) => this.fileElement(entry, file, busy)),
           ),
         ) : null,
         this.log.length > 0 && changes ? h('section', { 'aria-labelledby': 'log-heading' },
@@ -377,14 +410,12 @@ export class ChangesApp {
     all.disabled = busy;
   }
 
-  // A file's discard names every change of its path, so the person is asked
-  // what discarding them all does.
-  private fileElement(entry: Entry, file: WorkspaceFileChange, ofItsPath: readonly WorkspaceFileChange[], busy: boolean): HTMLElement {
+  private fileElement(entry: Entry, file: WorkspaceFileChange, busy: boolean): HTMLElement {
     const t = this.t;
     const workspaceId = entry.workspace.id;
     const diff = h('pre', { class: 'diff', tabindex: '0', role: 'region', 'aria-label': t('changes.diff_of', { path: file.path }), 'aria-busy': 'true', ...said(t('changes.diff_of', { path: file.path }), t('info.diff')) }, t('changes.loading'));
     const discard = h('button', { type: 'button', 'data-variant': 'ghost', 'data-size': 'small', 'data-tone': 'danger', disabled: busy, ...said(t('changes.discard'), t('info.discard')) }, t('changes.discard'));
-    discard.addEventListener('click', () => void this.discard(entry, ofItsPath));
+    discard.addEventListener('click', () => void this.discard(entry, [file]));
     const box = h('input', { type: 'checkbox', class: 'choose', 'aria-label': t('changes.choose', { path: file.path }), disabled: busy, ...said(t('changes.choose_title'), t('info.choose')) });
     box.checked = !this.excluded.has(file.path);
     box.addEventListener('change', () => {

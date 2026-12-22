@@ -1,12 +1,10 @@
 // What the Design System has no element for: the arrangement of this screen,
 // in its tokens. Everything else (controls, cards, badges, the split, the
-// tree, messages, tables) is drawn by the Design System itself.
+// list, messages, tables) is drawn by the Design System itself.
 export const css = `
 html, body { block-size: 100%; margin: 0; }
 .changes { block-size: 100vh; }
 .changes .workspaces { background: var(--frontier-color-surface-sunken); }
-.changes .entry { display: flex; align-items: center; gap: var(--frontier-space-2); }
-.changes .entry-title { flex: 1; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; }
 .changes.compact > * { block-size: 100%; }
 .changes .detail { max-inline-size: 60rem; }
 .changes .file { display: flex; align-items: flex-start; gap: var(--frontier-space-2); }

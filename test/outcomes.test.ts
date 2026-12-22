@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import type { WorkspaceFileChange } from '../../application';
-import { commitOutcome, discardOutcome, discardQuestion, pathsOf } from '../src/outcomes.ts';
+import { commitOutcome, discardOutcome, discardQuestion, filesOf, pathsOf } from '../src/outcomes.ts';
 import { text } from '../src/text.ts';
 import { parseDiff, withoutLines } from '../src/view/changes.ts';
 
@@ -17,6 +17,30 @@ test('each file is named by its path alone, once, a rename by its new path, as F
     { path: 'src/copy.ts', originalPath: 'src/login.ts', kind: 'copied' },
   ];
   assert.deepEqual(pathsOf(files), ['src/login.ts', 'src/session.ts', 'src/copy.ts']);
+});
+
+test('a file staged and changed again is one file, shown as what it is against the last commit', () => {
+  const file = (path: string, kind: WorkspaceFileChange['kind'], staged: boolean, originalPath: string | null = null): WorkspaceFileChange => ({ path, originalPath, kind, staged });
+  assert.deepEqual(filesOf([
+    file('src/login.ts', 'modified', true),
+    file('src/login.ts', 'modified', false),
+    file('src/new.ts', 'added', true),
+    file('src/new.ts', 'modified', false),
+    file('src/session.ts', 'renamed', true, 'src/auth.ts'),
+    file('src/session.ts', 'modified', false),
+    file('src/gone.ts', 'modified', true),
+    file('src/gone.ts', 'deleted', false),
+    file('src/merge.ts', 'modified', true),
+    file('src/merge.ts', 'conflicted', false),
+    file('notes.md', 'untracked', false),
+  ]), [
+    file('src/login.ts', 'modified', true),
+    file('src/new.ts', 'added', true),
+    file('src/session.ts', 'renamed', true, 'src/auth.ts'),
+    file('src/gone.ts', 'deleted', true),
+    file('src/merge.ts', 'conflicted', true),
+    file('notes.md', 'untracked', false),
+  ]);
 });
 
 test('a commit that succeeds says how many files it holds and its short hash', () => {

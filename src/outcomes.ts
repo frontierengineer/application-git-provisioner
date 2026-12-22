@@ -8,6 +8,19 @@ export function pathsOf(files: readonly Pick<WorkspaceFileChange, 'path'>[]): st
   return [...new Set(files.map((file) => file.path))];
 }
 
+// Each changed file once, though Frontier gives a file staged and changed
+// again twice, as what it is against the last commit: in conflict, gone from
+// the workspace, or as it was staged.
+export function filesOf(changes: readonly WorkspaceFileChange[]): WorkspaceFileChange[] {
+  return pathsOf(changes).map((path) => {
+    const ofPath = changes.filter((change) => change.path === path);
+    const staged = ofPath.find((change) => change.staged);
+    const kind = ofPath.find((change) => change.kind === 'conflicted')?.kind ?? ofPath.find((change) => !change.staged && change.kind === 'deleted')?.kind;
+    const shown = staged ?? ofPath[0]!;
+    return { ...shown, kind: kind ?? shown.kind, staged: staged !== undefined };
+  });
+}
+
 // What the person is asked before these files are discarded: a renamed
 // file's, among the changes of its path, says the file it came from comes
 // back.

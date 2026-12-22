@@ -19,7 +19,9 @@ const projects: Project[] = [
     workspaces: [{ id: 'c-notes', kind: 'checkout', directory: '/home/me/notes', branch: null, sessionIds: [], ...ready }],
   },
 ];
+// src/login.ts is staged and changed again, so Frontier gives it twice.
 let files: WorkspaceFileChange[] = [
+  { path: 'src/login.ts', originalPath: null, kind: 'modified', staged: true },
   { path: 'src/login.ts', originalPath: null, kind: 'modified', staged: false },
   { path: 'test/login.test.ts', originalPath: null, kind: 'untracked', staged: false },
   { path: 'src/session.ts', originalPath: 'src/auth.ts', kind: 'renamed', staged: true },
@@ -38,13 +40,19 @@ let confirmAnswer: boolean | Failure = true;
 let held: (() => void) | null = null;
 let holding = false;
 const projectHandlers: ((change: ProjectChange) => void)[] = [];
+// What the view keeps for this Surface.
+const preferences = new Map<string, unknown>();
 const subscription = { unsubscribe() {} };
 
 const context = {
   applicationId: 'github.com/frontierengineer/application-git-provisioner',
   translate: (token: string) => (translations.en as Record<string, string>)[token] ?? token,
   currentSurface: { id: 's', title: () => 'Laptop', type: 'workstation', language: () => 'en-US', inputs: () => ['pointer'] },
-  surfacePreferences: { get: (_key: string, fallback?: unknown) => fallback ?? null, set: () => undefined, delete: () => undefined },
+  surfacePreferences: {
+    get: (key: string, fallback?: unknown) => (preferences.has(key) ? preferences.get(key) : fallback ?? null),
+    set: (key: string, value: unknown) => { preferences.set(key, value); },
+    delete: (key: string) => { preferences.delete(key); },
+  },
   workers: { list: async () => ok([{ id: 'w1', title: () => 'Laptop', isConnected: () => true }]), onChanged: () => subscription },
   lifecycle: { onFocus: () => subscription, onBlur: () => subscription, isFocused: () => false, onUnmount: () => subscription },
   toasts: { show: async (toast: ToastInput) => { toasts.push(toast); return ok(undefined); } },
@@ -110,6 +118,8 @@ const context = {
 Object.assign(window, {
   calls,
   toasts,
+  preferences: () => Object.fromEntries(preferences),
+  setPreference: (key: string, value: unknown) => preferences.set(key, value),
   setDiscarding: (answer: Failure | Unavailable | 'partly' | null) => (discarding = answer),
   setConfirm: (answer: boolean | Failure) => (confirmAnswer = answer),
   mountView: () => registration.panels.changes.mount(context),
@@ -123,6 +133,11 @@ Object.assign(window, {
     held = null;
   },
   // A worktree made for a new session, told as Frontier tells it.
+  // The worker of the first project removed, as Frontier tells of it.
+  loseWorker: () => {
+    projects[0]!.problem = 'Its worker Laptop was removed.';
+    for (const handler of projectHandlers) handler({ id: 'p-app', kind: 'changed' });
+  },
   addWorktree: () => {
     projects[0]!.workspaces.push({ id: 'wt-search', kind: 'worktree', directory: '/home/me/.frontier/worktrees/app/add-search', branch: 'add-search', sessionIds: ['session-3'], ...ready });
     for (const handler of projectHandlers) handler({ id: 'p-app', kind: 'changed' });
