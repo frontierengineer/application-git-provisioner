@@ -27,8 +27,8 @@ let files: WorkspaceFileChange[] = [
   { path: 'src/session.ts', originalPath: 'src/auth.ts', kind: 'renamed', staged: true },
 ];
 const changesOf = (workspaceId: string): WorkspaceChanges => (workspaceId === 'wt-login'
-  ? { branch: 'fix-login', upstream: null, ahead: 0, behind: 0, changes: files }
-  : { branch: 'main', upstream: 'origin/main', ahead: 0, behind: 2, changes: [] });
+  ? { branch: 'fix-login', upstream: null, ahead: 0, behind: 0, unpushed: 0, changes: files }
+  : { branch: 'main', upstream: 'origin/main', ahead: 0, behind: 2, unpushed: 0, changes: [] });
 const calls: { method: string; workspaceId: string; input?: unknown }[] = [];
 const toasts: ToastInput[] = [];
 // What discarding answers in place of discarding; null discards, 'partly'
@@ -46,7 +46,7 @@ const subscription = { unsubscribe() {} };
 
 const context = {
   applicationId: 'github.com/frontierengineer/application-git-provisioner',
-  translate: (token: string) => (translations.en as Record<string, string>)[token] ?? token,
+  translate: (token: string, values: Record<string, string | number> = {}) => ((translations.en as Record<string, string>)[token] ?? token).replace(/\{([a-z]\w*)\}/g, (whole: string, name: string) => (name in values ? String(values[name]) : whole)),
   currentSurface: { id: 's', title: () => 'Laptop', type: 'workstation', language: () => 'en-US', inputs: () => ['pointer'] },
   surfacePreferences: {
     get: (key: string, fallback?: unknown) => (preferences.has(key) ? preferences.get(key) : fallback ?? null),

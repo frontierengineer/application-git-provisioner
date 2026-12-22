@@ -37,7 +37,7 @@
       {
         "id": "review-changes",
         "title": "Review changes",
-        "description": "Opens Changes in a target of the deck shown, or brings it forward where it is already open there. Changes shows what changed in each workspace of every project, to review, commit or discard."
+        "description": "Opens Changes, which shows what changed in each workspace of every project to review, commit or discard, in a target of the deck shown, or brings it forward where it is already open there."
       }
     ]
   }

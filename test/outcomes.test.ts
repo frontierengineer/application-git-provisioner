@@ -7,7 +7,7 @@ import { text } from '../src/text.ts';
 import { parseDiff, withoutLines } from '../src/view/changes.ts';
 
 const translations = JSON.parse(readFileSync(new URL('../translations.json', import.meta.url), 'utf8')) as { en: Record<string, string> };
-const t = (token: string, values: Record<string, string | number> = {}) => text({ translate: (each) => translations.en[each] ?? each }, token, values);
+const t = (token: string, values: Record<string, string | number> = {}) => text({ translate: (each: string, values: Record<string, string | number> = {}) => (translations.en[each] ?? each).replace(/\{([a-z]\w*)\}/g, (whole: string, name: string) => (name in values ? String(values[name]) : whole)) }, token, values);
 
 test('each file is named by its path alone, once, a rename by its new path, as Frontier takes the path it came from with it', () => {
   const files: Omit<WorkspaceFileChange, 'staged'>[] = [
