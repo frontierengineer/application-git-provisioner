@@ -17,23 +17,25 @@ workspaces under it: its own checkout first, then its worktrees, as Frontier
 reads them. Each workspace says how many changes it has, or why it cannot say:
 being made or removed, its project gone from its worker, or its worker out of
 reach. For the chosen one it shows its branch and where it tracks, how many
-sessions work in it, each changed file with its diff, and the latest commits.
+sessions work in it, each changed file with its diff, a renamed file's against
+the file it came from, and the latest commits.
 
 - **Commit**: every changed file is chosen at first, and a person leaves files
   out by their boxes, writes a message and commits. With every file chosen it
-  commits every change; with some, those paths, a renamed file named with the
-  path it came from so the rename goes in whole. Each step, and each of the
-  repository's hooks, shows as it starts. A commit that failed stays as a
-  toast until the person dismisses it, since the hooks may have run while they
-  looked away; one refused for its message is said by the message field. When
-  the worker was lost before it answered, git may still have committed, so
-  the toast says it is not known and the list, read again, shows whether it
-  did.
+  commits every change; with some, those paths, a renamed file by its new
+  path, which Frontier commits with the path it came from so the rename goes
+  in whole. Each step, and each of the repository's hooks, shows as it
+  starts. A commit that failed stays as a toast until the person dismisses
+  it, since the hooks may have run while they looked away; one refused for
+  its message is said by the message field. When the worker was lost before
+  it answered, git may still have committed, so the toast says it is not
+  known and the list, read again, shows whether it did.
 - **Discard**: one file's changes, or every chosen file's, after the person
-  confirms, since it cannot be undone. Where the person cannot be asked,
-  nothing is discarded. When git stops after returning some, the toast says
-  how many of the paths were returned, and the list, read again, shows the
-  rest to discard again.
+  confirms, since it cannot be undone. A renamed file discarded brings back
+  the file it came from. Where the person cannot be asked, nothing is
+  discarded. When git stops after returning some, the toast says how many of
+  the paths were returned, and the list, read again, shows the rest to
+  discard again.
 
 A project added, changed or removed, or a workspace of one made, joined, left
 or removed, shows as Frontier tells of it. A file changed in a workspace is not

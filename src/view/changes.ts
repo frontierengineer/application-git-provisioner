@@ -1,5 +1,5 @@
 import type { PanelContext, PanelMountAnswer, Project, ProjectWorkspace, Result, WorkspaceChanges, WorkspaceCommit, WorkspaceFileChange } from '../../../application';
-import { commitOutcome, discardOutcome, pathsOf } from '../outcomes.ts';
+import { commitOutcome, discardOutcome, discardQuestion, pathsOf } from '../outcomes.ts';
 import { sentence, text } from '../text.ts';
 import { fill, h, icon, style } from './dom.ts';
 import { css } from './styles.ts';
@@ -29,6 +29,14 @@ export function parseDiff(diff: string): { sign: '+' | '-' | '@' | 'h' | ' '; li
     const first = line[0];
     return { sign: first === '+' || first === '-' ? first : ' ', line };
   });
+}
+
+// Why a diff shows no lines, as a translation token: a binary file, or a
+// file only renamed, its mode changed, or both.
+export function withoutLines(diff: string, binary: boolean): string {
+  if (binary) return 'changes.binary';
+  if (!/^rename from /m.test(diff)) return 'changes.no_diff';
+  return /^old mode /m.test(diff) ? 'changes.renamed_and_mode' : 'changes.renamed_only';
 }
 
 // A long path keeps its file name whole: the directory before it is muted and
@@ -330,7 +338,7 @@ export class ChangesApp {
               h('frontier-spacer'),
               files.length > 0 ? discardChosen : null,
             ),
-            ...files.map((file) => this.fileElement(entry, file, busy)),
+            ...files.map((file) => this.fileElement(entry, file, files.filter((each) => each.path === file.path), busy)),
           ),
         ) : null,
         this.log.length > 0 && changes ? h('section', { 'aria-labelledby': 'log-heading' },
@@ -369,12 +377,14 @@ export class ChangesApp {
     all.disabled = busy;
   }
 
-  private fileElement(entry: Entry, file: WorkspaceFileChange, busy: boolean): HTMLElement {
+  // A file's discard names every change of its path, so the person is asked
+  // what discarding them all does.
+  private fileElement(entry: Entry, file: WorkspaceFileChange, ofItsPath: readonly WorkspaceFileChange[], busy: boolean): HTMLElement {
     const t = this.t;
     const workspaceId = entry.workspace.id;
     const diff = h('pre', { class: 'diff', tabindex: '0', role: 'region', 'aria-label': t('changes.diff_of', { path: file.path }), 'aria-busy': 'true', ...said(t('changes.diff_of', { path: file.path }), t('info.diff')) }, t('changes.loading'));
     const discard = h('button', { type: 'button', 'data-variant': 'ghost', 'data-size': 'small', 'data-tone': 'danger', disabled: busy, ...said(t('changes.discard'), t('info.discard')) }, t('changes.discard'));
-    discard.addEventListener('click', () => void this.discard(entry, [file]));
+    discard.addEventListener('click', () => void this.discard(entry, ofItsPath));
     const box = h('input', { type: 'checkbox', class: 'choose', 'aria-label': t('changes.choose', { path: file.path }), disabled: busy, ...said(t('changes.choose_title'), t('info.choose')) });
     box.checked = !this.excluded.has(file.path);
     box.addEventListener('change', () => {
@@ -403,7 +413,7 @@ export class ChangesApp {
         return;
       }
       const lines = parseDiff(answer.value.diff);
-      const empty = answer.value.binary ? t('changes.binary') : t('changes.no_diff');
+      const empty = t(withoutLines(answer.value.diff, answer.value.binary));
       fill(diff, ...(lines.length === 0 ? [h('span', { 'data-sign': 'h' }, empty)] : lines.map((line) => h('span', { 'data-sign': line.sign }, line.line))),
         answer.value.truncated ? h('span', { 'data-sign': 'h' }, t('changes.truncated')) : null);
     };
@@ -440,7 +450,7 @@ export class ChangesApp {
       this.draw();
     });
     this.committing.delete(workspaceId);
-    const outcome = commitOutcome(this.t, committing.name, answer);
+    const outcome = commitOutcome(this.t, committing.name, answer, chosen);
     const here = this.selected === workspaceId;
     if (answer.ok && here) {
       this.message.value = '';
@@ -465,25 +475,21 @@ export class ChangesApp {
   // cannot be asked, nothing is discarded.
   private async discard(entry: Entry, files: readonly WorkspaceFileChange[]): Promise<void> {
     if (files.length === 0) return;
-    const one = files.length === 1 ? files[0]! : null;
     const paths = pathsOf(files);
-    const names = files.map((file) => file.path);
     const confirmed = await this.context.modals.confirm({
       title: this.t('changes.discard_title'),
-      message: one !== null
-        ? this.t(one.kind === 'untracked' ? 'changes.discard_untracked' : 'changes.discard_message', { path: one.path })
-        : this.t('changes.discard_chosen_message', { count: files.length }),
+      message: discardQuestion(this.t, files),
       confirmLabel: this.t('changes.discard'),
       danger: true,
     });
     if (!confirmed.ok) {
-      void this.context.toasts.show(discardOutcome(this.t, names, paths.length, confirmed));
+      void this.context.toasts.show(discardOutcome(this.t, paths, confirmed));
       return;
     }
     if (confirmed.value !== true) return;
     const answer = await this.context.projects.discard(entry.workspace.id, paths);
-    void this.context.toasts.show(discardOutcome(this.t, names, paths.length, answer));
-    for (const name of names) {
+    void this.context.toasts.show(discardOutcome(this.t, paths, answer));
+    for (const name of paths) {
       this.openDiffs.delete(name);
       if (answer.ok) this.excluded.delete(name);
     }

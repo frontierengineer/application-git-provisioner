@@ -11,7 +11,7 @@ const playwrightEntry = join(frontier, 'node_modules', 'playwright', 'index.mjs'
 const esbuildEntry = join(frontier, 'node_modules', 'esbuild', 'lib', 'main.js');
 const available = existsSync(playwrightEntry) && existsSync(esbuildEntry);
 
-type Locator = { textContent(): Promise<string | null>; click(): Promise<void>; fill(value: string): Promise<void>; waitFor(): Promise<void>; count(): Promise<number>; first(): Locator; isDisabled(): Promise<boolean>; isChecked(): Promise<boolean>; uncheck(): Promise<void> };
+type Locator = { textContent(): Promise<string | null>; click(): Promise<void>; fill(value: string): Promise<void>; waitFor(): Promise<void>; count(): Promise<number>; first(): Locator; isDisabled(): Promise<boolean>; isChecked(): Promise<boolean>; uncheck(): Promise<void>; getByRole(role: string, options?: Record<string, unknown>): Locator };
 type Page = {
   setContent(html: string): Promise<void>;
   addScriptTag(options: { content: string }): Promise<unknown>;
@@ -98,6 +98,15 @@ for (const mode of ['dark', 'light'] as const) {
     assert.equal(await page.locator('.diff [data-sign="+"]').first().textContent(), '+await page.waitForURL("/home");');
     assert.deepEqual((await callsOf(page, 'diff')).pop(), { method: 'diff', workspaceId: 'wt-login', input: 'src/login.ts' });
     if (shots) await page.screenshot({ path: join(shots, `changes-wide-${mode}.png`) });
+    const renamed = page.locator('summary', { hasText: 'session.ts' });
+    await renamed.click();
+    await page.getByText("No line changes, only the file's name.").waitFor();
+    if (shots) await page.screenshot({ path: join(shots, `changes-renamed-${mode}.png`) });
+    assert.deepEqual((await callsOf(page, 'diff')).pop(), { method: 'diff', workspaceId: 'wt-login', input: 'src/session.ts' }, 'a renamed file is asked for by its path, Frontier showing it against the file it came from');
+    await page.evaluate('window.setConfirm(false)');
+    await page.locator('.file', { has: renamed }).getByRole('button', { name: 'Discard changes' }).click();
+    assert.deepEqual((await callsOf(page, 'confirm')).pop()?.input, 'This brings back src/auth.ts in place of src/session.ts and throws away its changes. It cannot be undone.', 'the person is told the file it came from comes back');
+    await renamed.click();
 
     await page.evaluate('window.setConfirm(false)');
     await page.getByRole('button', { name: 'Discard changes' }).first().click();
@@ -132,10 +141,10 @@ for (const mode of ['dark', 'light'] as const) {
     if (shots) await page.screenshot({ path: join(shots, `changes-committing-${mode}.png`) });
     assert.deepEqual(await undescribed(page), [], 'committing: every control says what it does');
     assert.deepEqual(await toastOf(page, () => page.evaluate('window.releaseCommit()')), { text: 'The commit in fix-login did not finish. The pre-commit hook exited with 1. Try again.', tone: 'danger', priority: 'high' }, 'a commit that failed stays, as the person may have looked away');
-    assert.deepEqual((await callsOf(page, 'commit')).pop(), { method: 'commit', workspaceId: 'wt-login', input: { message: 'fail', paths: ['src/session.ts', 'src/auth.ts'] } }, 'the chosen rename is named whole');
+    assert.deepEqual((await callsOf(page, 'commit')).pop(), { method: 'commit', workspaceId: 'wt-login', input: { message: 'fail', paths: ['src/session.ts'] } }, 'the chosen rename is named by its path alone');
 
     await page.getByLabel('Commit message').fill('Rename the auth module to session');
-    assert.deepEqual(await toastOf(page, () => page.getByRole('button', { name: 'Commit 1 of 2 changes' }).click()), { text: 'Committed 2 changed files in fix-login, as bbbbbbb.', tone: 'success', priority: 'low' });
+    assert.deepEqual(await toastOf(page, () => page.getByRole('button', { name: 'Commit 1 of 2 changes' }).click()), { text: 'Committed 1 changed file in fix-login, as bbbbbbb.', tone: 'success', priority: 'low' });
     await page.getByText('Changed files (1)').waitFor();
     assert.equal(await page.getByRole('checkbox', { name: 'Choose test/login.test.ts' }).isChecked(), true, 'after a commit every file is chosen again');
     await page.getByLabel('Commit message').fill('Add the login test');
@@ -179,9 +188,9 @@ test('a commit refused for its message is said by the field, one whose worker wa
   await page.evaluate("window.setDiscarding('partly')");
   await page.getByRole('checkbox', { name: 'Choose src/login.ts' }).uncheck();
   assert.deepEqual(await toastOf(page, () => page.getByRole('button', { name: 'Discard chosen' }).click()), {
-    text: 'Git stopped after discarding 1 of the 3 paths, and the rest keep their changes. Unable to unlink src/session.ts.', tone: 'danger', priority: 'high',
+    text: 'Git stopped after discarding 1 of the 2 paths, and the rest keep their changes. Unable to unlink src/session.ts.', tone: 'danger', priority: 'high',
   });
-  assert.deepEqual((await callsOf(page, 'discard')).pop(), { method: 'discard', workspaceId: 'wt-login', input: ['test/login.test.ts', 'src/session.ts', 'src/auth.ts'] });
+  assert.deepEqual((await callsOf(page, 'discard')).pop(), { method: 'discard', workspaceId: 'wt-login', input: ['test/login.test.ts', 'src/session.ts'] });
   await page.getByText('Changed files (2)').waitFor();
 
   await page.evaluate("window.setConfirm({ ok: false, retriable: false, message: 'no modal can open on this surface' })");

@@ -48,7 +48,12 @@ const context = {
   workers: { list: async () => ok([{ id: 'w1', title: () => 'Laptop', isConnected: () => true }]), onChanged: () => subscription },
   lifecycle: { onFocus: () => subscription, onBlur: () => subscription, isFocused: () => false, onUnmount: () => subscription },
   toasts: { show: async (toast: ToastInput) => { toasts.push(toast); return ok(undefined); } },
-  modals: { confirm: async () => (typeof confirmAnswer === 'boolean' ? ok(confirmAnswer) : confirmAnswer) },
+  modals: {
+    confirm: async (input: { message: string }) => {
+      calls.push({ method: 'confirm', workspaceId: '', input: input.message });
+      return typeof confirmAnswer === 'boolean' ? ok(confirmAnswer) : confirmAnswer;
+    },
+  },
   projects: {
     list: async () => ok(structuredClone(projects)),
     onChanged: (handler: (change: ProjectChange) => void) => {
@@ -65,6 +70,7 @@ const context = {
     },
     diff: async (workspaceId: string, path: string) => {
       calls.push({ method: 'diff', workspaceId, input: path });
+      if (path === 'src/session.ts') return ok({ diff: 'diff --git a/src/auth.ts b/src/session.ts\nsimilarity index 100%\nrename from src/auth.ts\nrename to src/session.ts\n', truncated: false, binary: false });
       return ok({ diff: 'diff --git a/src/login.ts b/src/login.ts\n--- a/src/login.ts\n+++ b/src/login.ts\n@@ -1,2 +1,3 @@\n await page.click(login);\n+await page.waitForURL("/home");\n expect(user).toBe(1);\n', truncated: false, binary: false });
     },
     discard: async (workspaceId: string, paths: string[]) => {
@@ -88,8 +94,9 @@ const context = {
             if (input.message === 'fail') return resolve({ ok: false, retriable: true, message: 'the pre-commit hook exited with 1' });
             if (input.message === 'lost') return resolve({ ok: false, unavailable: true, message: 'the worker Laptop was lost before it answered' });
             if (input.message === 'refused') return resolve({ ok: false, retriable: false, message: 'a commit message needs words', field: 'message' });
-            const committed = input.paths ?? files.flatMap((file) => (file.originalPath && file.kind === 'renamed' ? [file.path, file.originalPath] : [file.path]));
-            files = files.filter((file) => !committed.includes(file.path));
+            const named = input.paths ?? files.map((file) => file.path);
+            const committed = files.filter((file) => named.includes(file.path)).flatMap((file) => (file.originalPath && file.kind === 'renamed' ? [file.path, file.originalPath] : [file.path]));
+            files = files.filter((file) => !named.includes(file.path));
             resolve(ok({ hash: 'b'.repeat(40), paths: committed }));
           };
           if (holding) held = finish;

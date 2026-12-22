@@ -1,24 +1,30 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { commitOutcome, discardOutcome, pathsOf } from '../src/outcomes.ts';
+import type { WorkspaceFileChange } from '../../application';
+import { commitOutcome, discardOutcome, discardQuestion, pathsOf } from '../src/outcomes.ts';
 import { text } from '../src/text.ts';
-import { parseDiff } from '../src/view/changes.ts';
+import { parseDiff, withoutLines } from '../src/view/changes.ts';
 
 const translations = JSON.parse(readFileSync(new URL('../translations.json', import.meta.url), 'utf8')) as { en: Record<string, string> };
 const t = (token: string, values: Record<string, string | number> = {}) => text({ translate: (each) => translations.en[each] ?? each }, token, values);
 
-test('a renamed file is named with the path it came from, so the rename is committed or discarded whole', () => {
-  assert.deepEqual(pathsOf([
+test('each file is named by its path alone, once, a rename by its new path, as Frontier takes the path it came from with it', () => {
+  const files: Omit<WorkspaceFileChange, 'staged'>[] = [
     { path: 'src/login.ts', originalPath: null, kind: 'modified' },
     { path: 'src/session.ts', originalPath: 'src/auth.ts', kind: 'renamed' },
+    { path: 'src/session.ts', originalPath: null, kind: 'modified' },
     { path: 'src/copy.ts', originalPath: 'src/login.ts', kind: 'copied' },
-  ]), ['src/login.ts', 'src/session.ts', 'src/auth.ts', 'src/copy.ts'], 'a copy leaves its original as it is, so only the copy is named');
+  ];
+  assert.deepEqual(pathsOf(files), ['src/login.ts', 'src/session.ts', 'src/copy.ts']);
 });
 
 test('a commit that succeeds says how many files it holds and its short hash', () => {
   assert.deepEqual(commitOutcome(t, 'fix-login', { ok: true, value: { hash: 'b'.repeat(40), paths: ['a.ts'] } }), { toast: { text: 'Committed 1 changed file in fix-login, as bbbbbbb.', tone: 'success', priority: 'low' } });
   assert.deepEqual(commitOutcome(t, 'fix-login', { ok: true, value: { hash: 'c'.repeat(40), paths: ['a.ts', 'b.ts'] } }), { toast: { text: 'Committed 2 changed files in fix-login, as ccccccc.', tone: 'success', priority: 'low' } });
+  const renamed = [{ path: 'src/session.ts', originalPath: 'src/auth.ts', kind: 'renamed' as const }, { path: 'src/copy.ts', originalPath: 'src/login.ts', kind: 'copied' as const }];
+  assert.deepEqual(commitOutcome(t, 'fix-login', { ok: true, value: { hash: 'd'.repeat(40), paths: ['src/session.ts', 'src/auth.ts'] } }, renamed), { toast: { text: 'Committed 1 changed file in fix-login, as ddddddd.', tone: 'success', priority: 'low' } }, 'a rename is one changed file, though the commit holds both its paths');
+  assert.deepEqual(commitOutcome(t, 'fix-login', { ok: true, value: { hash: 'e'.repeat(40), paths: ['src/copy.ts', 'src/auth.ts'] } }, renamed), { toast: { text: 'Committed 2 changed files in fix-login, as eeeeeee.', tone: 'success', priority: 'low' } }, 'a path a renamed file came from counts where the renamed file was not committed');
 });
 
 test('a commit that failed stays, saying why, with try again only where trying again can help', () => {
@@ -44,18 +50,18 @@ test('a commit whose worker was lost before it answered is not called failed: wh
 });
 
 test('a discard says what it returned, or why it did not, and one cut short by git says how far it went', () => {
-  assert.deepEqual(discardOutcome(t, ['src/login.ts'], 1, { ok: true, value: { discarded: 1 } }), { text: 'Discarded the changes to src/login.ts.', tone: 'success', priority: 'low' });
-  assert.deepEqual(discardOutcome(t, ['a.ts', 'b.ts'], 2, { ok: true, value: { discarded: 2 } }), { text: 'Discarded the changes to 2 files.', tone: 'success', priority: 'low' });
-  assert.deepEqual(discardOutcome(t, ['src/login.ts'], 1, { ok: false, retriable: true, message: 'the index is locked' }), {
+  assert.deepEqual(discardOutcome(t, ['src/login.ts'], { ok: true, value: { discarded: 1 } }), { text: 'Discarded the changes to src/login.ts.', tone: 'success', priority: 'low' });
+  assert.deepEqual(discardOutcome(t, ['a.ts', 'b.ts'], { ok: true, value: { discarded: 2 } }), { text: 'Discarded the changes to 2 files.', tone: 'success', priority: 'low' });
+  assert.deepEqual(discardOutcome(t, ['src/login.ts'], { ok: false, retriable: true, message: 'the index is locked' }), {
     text: 'The changes to src/login.ts were not discarded. The index is locked. Try again.', tone: 'danger',
   }, 'git refusing before returning any can be tried again, and leaves by itself');
-  assert.deepEqual(discardOutcome(t, ['a.ts', 'b.ts'], 2, { ok: false, retriable: false, message: 'b.ts matches nothing', field: 'paths' }), {
+  assert.deepEqual(discardOutcome(t, ['a.ts', 'b.ts'], { ok: false, retriable: false, message: 'b.ts matches nothing', field: 'paths' }), {
     text: 'The changes to 2 files were not discarded. b.ts matches nothing.', tone: 'danger', priority: 'high',
   });
-  assert.deepEqual(discardOutcome(t, ['a.ts', 'b.ts', 'c.ts'], 3, { ok: false, retriable: false, message: 'unable to unlink c.ts', detail: { kind: 'partlyDiscarded', discarded: ['a.ts', 'b.ts'] } }), {
+  assert.deepEqual(discardOutcome(t, ['a.ts', 'b.ts', 'c.ts'], { ok: false, retriable: false, message: 'unable to unlink c.ts', detail: { kind: 'partlyDiscarded', discarded: ['a.ts', 'b.ts'] } }), {
     text: 'Git stopped after discarding 2 of the 3 paths, and the rest keep their changes. Unable to unlink c.ts.', tone: 'danger', priority: 'high',
   });
-  assert.deepEqual(discardOutcome(t, ['src/login.ts'], 1, { ok: false, unavailable: true, message: 'the worker Laptop is offline' }), {
+  assert.deepEqual(discardOutcome(t, ['src/login.ts'], { ok: false, unavailable: true, message: 'the worker Laptop is offline' }), {
     text: 'The changes to src/login.ts were not discarded. The worker Laptop is offline.', tone: 'danger',
   });
 });
@@ -70,4 +76,22 @@ test("a diff is read from its first hunk, each line by its sign", () => {
     { sign: 'h', line: '\\ No newline at end of file' },
   ]);
   assert.deepEqual(parseDiff('Binary files /dev/null and b/logo.png differ\n'), []);
+});
+
+test('a diff with no lines says why: a binary file, a file renamed alone, renamed with its mode changed, or its mode alone', () => {
+  assert.equal(t(withoutLines('diff --git a/logo.png b/logo.png\nBinary files a/logo.png and b/logo.png differ\n', true)), 'A binary file, so there are no lines to show.');
+  assert.equal(t(withoutLines('diff --git a/src/auth.ts b/src/session.ts\nsimilarity index 100%\nrename from src/auth.ts\nrename to src/session.ts\n', false)), "No line changes, only the file's name.");
+  assert.equal(t(withoutLines('diff --git a/run.sh b/go.sh\nold mode 100644\nnew mode 100755\nsimilarity index 100%\nrename from run.sh\nrename to go.sh\n', false)), "No line changes, only the file's name and mode.");
+  assert.equal(t(withoutLines('diff --git a/run.sh b/run.sh\nold mode 100644\nnew mode 100755\n', false)), "No line changes, only the file's mode.");
+});
+
+test('the person is asked of a renamed file that the file it came from comes back, staged or with more changes on top; of a file never committed that it goes; of several, how many', () => {
+  const renamed = { path: 'src/session.ts', originalPath: 'src/auth.ts', kind: 'renamed' } as const;
+  const changedOnTop = { path: 'src/session.ts', originalPath: null, kind: 'modified' } as const;
+  assert.equal(discardQuestion(t, [renamed]), 'This brings back src/auth.ts in place of src/session.ts and throws away its changes. It cannot be undone.');
+  assert.equal(discardQuestion(t, [changedOnTop, renamed]), 'This brings back src/auth.ts in place of src/session.ts and throws away its changes. It cannot be undone.');
+  assert.equal(discardQuestion(t, [changedOnTop]), 'This returns src/session.ts to its last commit and throws away its changes. It cannot be undone.');
+  assert.equal(discardQuestion(t, [{ path: 'notes.md', originalPath: null, kind: 'untracked' }]), 'This deletes notes.md, which was never committed. It cannot be undone.');
+  assert.equal(discardQuestion(t, [{ path: 'src/copy.ts', originalPath: 'src/login.ts', kind: 'copied' }]), 'This returns src/copy.ts to its last commit and throws away its changes. It cannot be undone.');
+  assert.equal(discardQuestion(t, [changedOnTop, renamed, { path: 'notes.md', originalPath: null, kind: 'untracked' }]), 'This returns the 2 chosen files to their last commit, deletes any that were never committed, and throws their changes away. It cannot be undone.');
 });
