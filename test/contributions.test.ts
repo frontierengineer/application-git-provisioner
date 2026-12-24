@@ -96,8 +96,11 @@ test('every language has every token, and every token the code uses is there', (
   const english = translations.en;
   assert.ok(english, 'translations.json has English');
   const tokens = new Set(Object.keys(english));
-  for (const [language, table] of Object.entries(translations)) {
-    assert.deepEqual(Object.keys(table).sort(), [...tokens].sort(), `tokens of ${language}`);
+  const { en: _english, ...others } = translations;
+  const contributed = (table: object): string[] => Object.keys(table).filter((token) => token.startsWith('contributions.')).sort();
+  const names = contributed(Object.values(others)[0] ?? {});
+  for (const [language, table] of Object.entries(others)) {
+    assert.deepEqual(Object.keys(table).sort(), [...tokens, ...names].sort(), `tokens of ${language}`);
   }
   const used = new Set<string>();
   for (const path of sources(root)) {
